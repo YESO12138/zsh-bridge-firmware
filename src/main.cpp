@@ -21,25 +21,76 @@ static bool wifi_ok = false;
 static bool ap_mode = false;          // 配网模式(WiFi 连不上时开热点)
 static unsigned long wifi_started = 0;
 
-// ================= 设备查找 =================
-static const DevEntry *find_dev(const char *aid) {
-  for (uint8_t i = 0; i < DEVICE_COUNT; i++)
-    if (strcmp(DEVICES[i].aid, aid) == 0) return &DEVICES[i];
+// ================= 设备查找(统一:动态 NVS 表优先,静态表兜底)=================
+struct DynDev {
+  String aid, name, cid, type, state_dp;
+  String knx_sw, knx_temp, knx_mode, knx_fan, module;
+  uint8_t ctype = 0; bool status_only = false; uint8_t temp_lo = 0, temp_hi = 0;
+};
+static std::vector<DynDev> dyn_devs;          // 网关发现的动态设备(气候类)
+static bool dyn_loaded = false;               // NVS 是否有动态表
+std::vector<DevRef> all_devs;          // 统一设备视图(消费方只看这个)
+
+static void refresh_dev_view() {
+  all_devs.clear();
+  if (dyn_loaded) {
+    for (auto &d : dyn_devs)
+      all_devs.push_back({d.aid.c_str(), d.name.c_str(), d.cid.c_str(), d.type.c_str(), d.state_dp.c_str(),
+                          d.knx_sw.c_str(), d.knx_temp.c_str(), d.knx_mode.c_str(), d.knx_fan.c_str(), d.module.c_str(),
+                          d.ctype, d.status_only, d.temp_lo, d.temp_hi});
+    // 静态表中的非气候设备(灯光/窗帘/开关)保留:网关发现不了它们
+    for (uint8_t i = 0; i < DEVICE_COUNT; i++) {
+      const DevEntry &d = DEVICES[i];
+      if (!strcmp(d.type, "ac") || !strcmp(d.type, "thermostat") || !strcmp(d.type, "freshair")) continue;
+      all_devs.push_back({d.aid, d.name, d.cid, d.type, d.state_dp, d.knx_sw, d.knx_temp, d.knx_mode, d.knx_fan,
+                          d.module, d.ctype, d.status_only, d.temp_lo, d.temp_hi});
+    }
+  } else {
+    for (uint8_t i = 0; i < DEVICE_COUNT; i++) {
+      const DevEntry &d = DEVICES[i];
+      all_devs.push_back({d.aid, d.name, d.cid, d.type, d.state_dp, d.knx_sw, d.knx_temp, d.knx_mode, d.knx_fan,
+                          d.module, d.ctype, d.status_only, d.temp_lo, d.temp_hi});
+    }
+  }
+  Serial.printf("[dev] 统一设备视图 %d 台(动态 %s)\n", all_devs.size(), dyn_loaded ? "是" : "否");
+}
+
+static const DevRef *find_dev(const char *aid) {
+  for (auto &d : all_devs)
+    if (strcmp(d.aid, aid) == 0) return &d;
   return nullptr;
 }
 static const char *aid_of(const char *cid) {
-  for (uint8_t i = 0; i < DEVICE_COUNT; i++)
-    if (strcmp(DEVICES[i].cid, cid) == 0) return DEVICES[i].aid;
+  for (auto &d : all_devs)
+    if (strcmp(d.cid, cid) == 0) return d.aid;
   for (uint8_t i = 0; i < PANEL_COUNT; i++)
     if (strcmp(PANELS[i].cid, cid) == 0) return PANELS[i].aid;
   return nullptr;
+}
+
+// ================= 目录采集器(未知设备回报日志)=================
+struct ReportEntry { String ts, cid, dp, val; };
+static std::vector<ReportEntry> report_log;   // 环形:最多 50 条
+static bool report_mode = false;              // 目录采集开关(默认开)
+
+static void log_report(const char *cid, const char *dp, const char *val) {
+  time_t now = time(nullptr);
+  struct tm t;
+  localtime_r(&now, &t);
+  char ts[16];
+  strftime(ts, sizeof(ts), "%H:%M:%S", &t);
+  ReportEntry e;
+  e.ts = ts; e.cid = cid; e.dp = dp; e.val = val;
+  if (report_log.size() >= 50) report_log.erase(report_log.begin());
+  report_log.push_back(e);
+  Serial.printf("[report] cid=%s dp=%s val=%s\n", cid, dp, val);
 }
 
 // ================= 命令路由(KNX 本地直控,毫秒级)=================
 static void route_state(const char *aid, const char *dp, const char *value);
 static void route_command(const char *aid, const char *dp, const char *value, uint8_t ctype) {
   (void)ctype;  // 全本地执行,ctype 仅作日志
-  const DevEntry *dev = find_dev(aid);
+  const DevRef *dev = find_dev(aid);
   if (!dev) { Serial.printf("[exec] 未知设备 %s\n", aid); return; }
   bool bval = (strcmp(value, "true") == 0);
   int ival = atoi(value);
@@ -87,13 +138,13 @@ static void route_command(const char *aid, const char *dp, const char *value, ui
 
 // ================= 状态路由 =================
 static void route_state(const char *aid, const char *dp, const char *value) {
-  const DevEntry *st_dev = find_dev(aid);
+  const DevRef *st_dev = find_dev(aid);
   if (st_dev && strcmp(st_dev->type, "curtain") == 0 && strcmp(dp, st_dev->state_dp) == 0) {
     value = (atoi(value) > 0 || strcmp(value, "true") == 0) ? "true" : "false";
   }
   // HA 状态:温度走 temp_state,其余走 state
   // HA 状态:温度走 temp_state,其余走 state
-  const DevEntry *dev = find_dev(aid);
+  const DevRef *dev = find_dev(aid);
   bool is_temp = (strcmp(dp, "32") == 0 || strcmp(dp, "2") == 0 ||
                   (strcmp(dp, "24") == 0 && dev && strcmp(dev->type, "thermostat") == 0));
   String payload = String("{\"") + dp + "\":" + (strcmp(value, "true") == 0 || strcmp(value, "false") == 0 ? value : String(atoi(value)).c_str()) + "}";
@@ -107,7 +158,7 @@ static void route_state(const char *aid, const char *dp, const char *value) {
 // ================= 状态轮询(queryKnx 循环;气候类 dp 键控)=================
 struct PollMod {
   char id[16];
-  const DevEntry *dev;    // 一模块对一台气候设备
+  const DevRef *dev;      // 一模块对一台气候设备
 };
 static PollMod poll_mods[16];
 static uint8_t poll_count = 0;
@@ -115,7 +166,7 @@ static uint8_t poll_idx = 0;
 static unsigned long last_poll = 0;
 
 // 数值型 dp(温度/模式/风速);其余按开关布尔处理
-static bool numeric_dp(const DevEntry *dev, const char *dp) {
+static bool numeric_dp(const DevRef *dev, const char *dp) {
   if (strcmp(dp, "2") == 0 || strcmp(dp, "32") == 0 || strcmp(dp, "4") == 0 || strcmp(dp, "5") == 0) return true;
   if (strcmp(dp, "24") == 0 && strcmp(dev->type, "thermostat") == 0) return true;
   if (strcmp(dp, "102") == 0) return true;
@@ -124,19 +175,116 @@ static bool numeric_dp(const DevEntry *dev, const char *dp) {
 
 static void poll_build() {
   poll_count = 0;
-  for (uint8_t i = 0; i < DEVICE_COUNT && poll_count < 16; i++) {
-    const char *m = DEVICES[i].module;
+  for (auto &d : all_devs) {
+    const char *m = d.module;
     if (!m || !m[0]) continue;
     bool dup = false;
     for (uint8_t j = 0; j < poll_count; j++)
       if (strcmp(poll_mods[j].id, m) == 0) { dup = true; break; }
     if (!dup) {
       strlcpy(poll_mods[poll_count].id, m, 16);
-      poll_mods[poll_count].dev = &DEVICES[i];
+      poll_mods[poll_count].dev = &d;
       poll_count++;
     }
   }
   Serial.printf("[poll] 轮询模块 %d 个\n", poll_count);
+}
+
+// ================= 网关自动发现(气候类设备 → 动态设备表)=================
+static void walk_elements(JsonVariant v, DynDev &d) {
+  if (v.is<JsonObject>()) {
+    JsonObject o = v.as<JsonObject>();
+    String ename = o["name"] | "";
+    int etype = o["type"] | -1;
+    String addr = o["addr"] | "";
+    if (addr.length() && etype == 2) {   // type=2 = 发送地址(type=1 是反馈)
+      if (ename == "开关") d.knx_sw = addr;
+      else if (ename == "温度设置") d.knx_temp = addr;
+      else if (ename == "工作模式") d.knx_mode = addr;
+      else if (ename.indexOf("风速") >= 0) d.knx_fan = addr;
+    }
+    for (JsonPair kv : o) walk_elements(kv.value(), d);
+  } else if (v.is<JsonArray>()) {
+    for (JsonVariant e : v.as<JsonArray>()) walk_elements(e, d);
+  }
+}
+
+static void gw_discover() {
+  Serial.println("[disc] 开始网关设备发现…");
+  dyn_devs.clear();
+  gw.ensure_login();
+  String mods = gw.load_modules("-1");
+  JsonDocument doc;
+  if (deserializeJson(doc, mods) != DeserializationError::Ok) { Serial.println("[disc] loadModules 解析失败"); return; }
+  JsonArray arr = doc["data"].as<JsonArray>();
+  if (!arr) { Serial.println("[disc] 无模块数据"); return; }
+  for (JsonObject mod : arr) {
+    int id = mod["id"] | 0;
+    String name = mod["name"] | "";
+    String mtype = mod["type"] | "";
+    String dtype;
+    if (mtype == "空调") dtype = "ac";
+    else if (mtype == "地暖") dtype = "thermostat";
+    else if (mtype == "新风") dtype = "freshair";
+    else continue;   // v1 只做气候类
+    DynDev d;
+    d.aid = String("gw") + id;
+    d.name = name;
+    d.type = dtype;
+    d.ctype = 0;
+    d.state_dp = "1";
+    d.module = String(id);
+    if (dtype == "thermostat") { d.temp_lo = 5; d.temp_hi = 35; } else { d.temp_lo = 16; d.temp_hi = 32; }
+    String els = gw.load_elements(String(id).c_str());
+    JsonDocument edoc;
+    if (deserializeJson(edoc, els) == DeserializationError::Ok) walk_elements(edoc.as<JsonVariant>(), d);
+    dyn_devs.push_back(d);
+    Serial.printf("[disc] %s → aid=%s sw=%s temp=%s\n", name.c_str(), d.aid.c_str(), d.knx_sw.c_str(), d.knx_temp.c_str());
+    delay(200);
+  }
+  if (dyn_devs.empty()) { Serial.println("[disc] 未发现气候设备"); return; }
+  JsonDocument sdoc;
+  JsonArray sarr = sdoc["devs"].to<JsonArray>();
+  for (auto &d : dyn_devs) {
+    JsonObject o = sarr.add<JsonObject>();
+    o["aid"] = d.aid; o["name"] = d.name; o["type"] = d.type;
+    o["sw"] = d.knx_sw; o["temp"] = d.knx_temp; o["mode"] = d.knx_mode; o["fan"] = d.knx_fan;
+    o["mod"] = d.module; o["lo"] = d.temp_lo; o["hi"] = d.temp_hi;
+  }
+  String out; serializeJson(sdoc, out);
+  Preferences p; p.begin("zshbridge", false); p.putString("gw_devs", out); p.end();
+  dyn_loaded = true;
+  refresh_dev_view();
+  poll_build();
+  Serial.printf("[disc] 发现 %d 台气候设备,已存 NVS ✓\n", dyn_devs.size());
+}
+
+static void gw_discover_reset() {
+  Preferences p; p.begin("zshbridge", false); p.remove("gw_devs"); p.end();
+  dyn_loaded = false;
+  dyn_devs.clear();
+  refresh_dev_view();
+  poll_build();
+  Serial.println("[disc] 已恢复静态设备表");
+}
+
+static void dyn_load() {
+  Preferences p; p.begin("zshbridge", true);
+  String out = p.getString("gw_devs", "");
+  p.end();
+  if (!out.length()) { Serial.println("[dev] 无动态设备表,使用静态表"); return; }
+  JsonDocument doc;
+  if (deserializeJson(doc, out) != DeserializationError::Ok) return;
+  dyn_devs.clear();
+  for (JsonObject o : doc["devs"].as<JsonArray>()) {
+    DynDev d;
+    d.aid = o["aid"] | ""; d.name = o["name"] | ""; d.type = o["type"] | "";
+    d.knx_sw = o["sw"] | ""; d.knx_temp = o["temp"] | ""; d.knx_mode = o["mode"] | ""; d.knx_fan = o["fan"] | "";
+    d.module = o["mod"] | ""; d.temp_lo = o["lo"] | 16; d.temp_hi = o["hi"] | 32;
+    d.ctype = 0; d.state_dp = "1";
+    dyn_devs.push_back(d);
+  }
+  if (dyn_devs.size()) dyn_loaded = true;
 }
 
 static void poll_once() {
@@ -172,6 +320,10 @@ static void handle_root() {
                 "<h3>服务凭据</h3>"
                 "<form method=POST action=/save>"
                 "bemfa uid: <input name=bemfa_uid value='" + String(cfg.bemfa_uid) + "'><br>"
+                "巴法云控制台JWT: <input name=bemfa_jwt value='" + String(cfg.bemfa_jwt) + "'><br>"
+                "<a href=/bemfa/provision>一键自动创建主题(按设备表)</a><br>"
+                "<a href=/gw/discover>从网关自动发现气候设备</a> | <a href=/gw/reset>恢复静态表</a><br>"
+                "<a href=/reports>目录采集(未知设备回报)</a><br>"
                 "涂鸦 user: <input name=tuya_user value='" + String(cfg.tuya_user) + "'><br>"
                 "涂鸦 pass: <input name=tuya_pass value='" + String(cfg.tuya_pass) + "'><br>"
                 "涂鸦 clientId: <input name=tuya_cid value='" + String(cfg.tuya_client_id) + "'><br>"
@@ -188,6 +340,7 @@ static void handle_root() {
 
 static void handle_save() {
   if (web.hasArg("bemfa_uid")) strlcpy(cfg.bemfa_uid, web.arg("bemfa_uid").c_str(), sizeof(cfg.bemfa_uid));
+  if (web.hasArg("bemfa_jwt")) strlcpy(cfg.bemfa_jwt, web.arg("bemfa_jwt").c_str(), sizeof(cfg.bemfa_jwt));
   if (web.hasArg("tuya_user")) strlcpy(cfg.tuya_user, web.arg("tuya_user").c_str(), sizeof(cfg.tuya_user));
   if (web.hasArg("tuya_pass")) strlcpy(cfg.tuya_pass, web.arg("tuya_pass").c_str(), sizeof(cfg.tuya_pass));
   if (web.hasArg("tuya_cid")) strlcpy(cfg.tuya_client_id, web.arg("tuya_cid").c_str(), sizeof(cfg.tuya_client_id));
@@ -227,7 +380,7 @@ void setup_wifi() {
   String ssid = p.getString("ssid", "");
   String pass = p.getString("pass", "");
   p.end();
-  if (ssid.length() == 0) { ssid = "YOUR_WIFI_SSID"; pass = "YOUR_WIFI_PASS"; }
+  if (ssid.length() == 0) { ssid = "YOUR_WIFI_SSID"; pass = "YOUR_WIFI_PASS"; }/* 邻居部署时在此写入目标 WiFi */   // 邻居板内置 WiFi(首次无 NVS 时)
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid.c_str(), pass.c_str());
   int wait = 0;
@@ -262,11 +415,17 @@ void setup() {
   state_cb = [](const char *cid, const char *dp, const char *value) {
     const char *aid = aid_of(cid);
     if (aid) route_state(aid, dp, value);
+    else if (report_mode) log_report(cid, dp, value);   // 目录采集:未知设备回报
   };
 
   // 网关 + 三路 MQTT(气候 KNX 直控;灯光/窗帘涂鸦 ctype;状态 queryKnx 轮询 + 涂鸦回执)
   gw.configure(cfg.gw_host, cfg.gw_user, cfg.gw_pass);
-  gw.ensure_login();
+
+  // 动态设备表加载 + 首次自动发现(网关凭据已配且无动态表时)
+  dyn_load();
+  if (!dyn_loaded && strlen(cfg.gw_host) && strlen(cfg.gw_user)) gw_discover();
+
+  refresh_dev_view();
   tuya::setup(cfg);
   bemfa::setup(cfg);
   ha::setup(cfg);
@@ -330,6 +489,37 @@ void setup() {
   web.on("/topics/del", HTTP_POST, []() {
     if (web.hasArg("topic")) bemfa::del_topic(web.arg("topic").c_str());
     web.send(200, "text/html", "已删除。<a href=/topics>返回</a>");
+  });
+  web.on("/bemfa/provision", HTTP_GET, []() {
+    bemfa::provision_topics();
+    web.send(200, "text/html", "自动建主题完成,串口看结果。<a href=/topics>查看主题</a> | <a href=/>返回</a>");
+  });
+  web.on("/gw/discover", HTTP_GET, []() {
+    gw_discover();
+    String n = String(dyn_devs.size());
+    web.send(200, "text/html", "网关发现完成:发现 " + n + " 台气候设备(串口看详情)。<a href=/devices>设备表</a> | <a href=/>返回</a>");
+  });
+  web.on("/gw/reset", HTTP_GET, []() {
+    gw_discover_reset();
+    web.send(200, "text/html", "已恢复静态设备表。<a href=/devices>设备表</a> | <a href=/>返回</a>");
+  });
+  web.on("/reports", HTTP_GET, []() {
+    String html = "<html><head><meta charset=utf-8><title>目录采集</title>"
+                  "<meta http-equiv=refresh content=10></head><body>"
+                  "<h2>目录采集(未知设备回报,最近 50 条,每 10 秒自动刷新)</h2>"
+                  "<p>用法:走遍家里,按每个面板的每个键、开关每个灯。每条记录对应一个回路:"
+                  "cid = 设备 nodeId,dp = 回路号。记下对照关系后填入 config.h 重新烧录。</p>"
+                  "<p>采集开关:<a href=/reports/toggle>切换</a>(当前:"
+                  + String(report_mode ? "开" : "关") + ")</p>"
+                  "<table border=1 cellpadding=4><tr><th>时间</th><th>cid</th><th>dp</th><th>值</th></tr>";
+    for (auto &r : report_log)
+      html += String("<tr><td>") + r.ts + "</td><td>" + r.cid + "</td><td>" + r.dp + "</td><td>" + r.val + "</td></tr>";
+    html += "</table><p><a href=/>返回</a></p></body></html>";
+    web.send(200, "text/html", html);
+  });
+  web.on("/reports/toggle", HTTP_GET, []() {
+    report_mode = !report_mode;
+    web.send(200, "text/html", String("目录采集:") + (report_mode ? "开" : "关") + "。<a href=/reports>返回</a>");
   });
   web.begin();
 }

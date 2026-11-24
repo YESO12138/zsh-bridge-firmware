@@ -30,6 +30,7 @@ extern PubSubClient client;
 extern bool connected;
 void setup(const BridgeConfig &cfg);
 void loop();
+void provision_topics();
 void add_topic(const char *topic, const char *device_aid, const char *kind, const char *dp);
 void del_topic(const char *topic);
 String topics_json();

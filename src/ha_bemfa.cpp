@@ -1,4 +1,6 @@
 #include "bridge_mqtt.h"
+#include <HTTPClient.h>
+#include <mbedtls/base64.h>
 #include <WiFiClient.h>
 #include <Preferences.h>
 
@@ -186,8 +188,93 @@ void sync_state(const char *device_aid, const char *dp, const char *value) {
   }
 }
 
+// ================= 自动建主题(巴法云控制台 API)=================
+static char jwt[256] = "";
+
+static const char *suffix_of(const char *type) {
+  if (!strcmp(type, "light")) return "002";
+  if (!strcmp(type, "curtain")) return "009";
+  if (!strcmp(type, "ac") || !strcmp(type, "thermostat") || !strcmp(type, "freshair")) return "005";
+  if (!strcmp(type, "switch")) return "006";
+  return "004";  // 传感器兜底
+}
+static const char *kind_of(const char *type) {
+  if (!strcmp(type, "curtain")) return "curtain";
+  if (!strcmp(type, "ac") || !strcmp(type, "thermostat") || !strcmp(type, "freshair")) return "ac";
+  return "light";  // light/switch: on/off → dp
+}
+static String b64_of(const char *in) {
+  size_t olen = 0;
+  unsigned char out[128] = {0};
+  mbedtls_base64_encode(out, sizeof(out) - 1, &olen, (const unsigned char *)in, strlen(in));
+  return String((char *)out);
+}
+static String url_encode(const char *in) {
+  String out;
+  char buf[4];
+  for (size_t i = 0; i < strlen(in); i++) {
+    unsigned char c = (unsigned char)in[i];
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') out += (char)c;
+    else { snprintf(buf, sizeof(buf), "%%%02X", c); out += buf; }
+  }
+  return out;
+}
+static bool create_topic_http(const char *topic_name) {
+  WiFiClientSecure sec;
+  sec.setInsecure();
+  HTTPClient http;
+  if (!http.begin(sec, "https://go.bemfa.com/v5/manage/v1/createTopic")) return false;
+  http.addHeader("Authorization", String("Bearer ") + jwt);
+  http.addHeader("Content-Type", "application/json");
+  String body = String("{\"topic\":\"") + topic_name + "\",\"protoType\":1}";
+  int code = http.POST(body);
+  String resp = http.getString();
+  http.end();
+  bool ok = (code == 200) && resp.indexOf("success") >= 0;
+  Serial.printf("[bemfa] createTopic %s -> %d %s\n", topic_name, code, ok ? "OK" : resp.c_str());
+  return ok;
+}
+static void set_name_http(const char *topic_name, const char *name) {
+  WiFiClientSecure sec;
+  sec.setInsecure();
+  HTTPClient http;
+  String url = String("https://go.bemfa.com/va/setname?umail=") + b64_of(uid) +
+               "&vtype=1&topic=" + topic_name + "&name=" + url_encode(name);
+  if (!http.begin(sec, url)) return;
+  http.addHeader("Authorization", String("Bearer ") + jwt);
+  int code = http.GET();
+  http.end();
+  Serial.printf("[bemfa] setname %s -> %d\n", topic_name, code);
+}
+void provision_topics() {
+  if (!strlen(jwt)) { Serial.println("[bemfa] 未配置控制台令牌,跳过自动建主题"); return; }
+  int created = 0, existed = 0, failed = 0, covered = 0;
+  for (auto &dev : all_devs) {
+    // 已有手工主题覆盖的设备跳过(避免同一设备双主题)
+    bool covered = false;
+    for (auto &t : topics)
+      if (strcmp(t.device_aid, dev.aid) == 0) { covered = true; break; }
+    if (covered) { covered = 1; continue; }
+    String topic = String(dev.aid) + suffix_of(dev.type);
+    bool exists = false;
+    for (auto &t : topics)
+      if (strcmp(t.topic, topic.c_str()) == 0) { exists = true; break; }
+    if (exists) { existed++; continue; }
+    if (create_topic_http(topic.c_str())) {
+      set_name_http(topic.c_str(), dev.name);
+      add_topic(topic.c_str(), dev.aid, kind_of(dev.type), dev.state_dp);
+      created++;
+    } else {
+      failed++;
+    }
+    delay(300);  // 接口礼貌间隔
+  }
+  Serial.printf("[bemfa] 自动建主题完成: 新建 %d / 已存在 %d / 已覆盖跳过 %d / 失败 %d\n", created, existed, covered, failed);
+}
+
 void setup(const BridgeConfig &cfg) {
   strlcpy(uid, cfg.bemfa_uid, sizeof(uid));
+  strlcpy(jwt, cfg.bemfa_jwt, sizeof(jwt));
   load_topics();
 }
 

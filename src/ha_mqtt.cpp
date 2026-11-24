@@ -105,8 +105,7 @@ static String avail_json(const char *aid) {
 
 void publish_discovery() {
   if (!connected) return;
-  for (uint8_t i = 0; i < DEVICE_COUNT; i++) {
-    const DevEntry &dev = DEVICES[i];
+  for (auto &dev : all_devs) {
     String aid(dev.aid);
     String eid = String("zhsh_") + aid;
     String dev_json = dev_info_json(dev.cid, dev.name, dev.type);

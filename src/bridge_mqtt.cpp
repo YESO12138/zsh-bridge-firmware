@@ -40,6 +40,7 @@ namespace tuya {
 WiFiClientSecure secure;
 PubSubClient client(secure);
 bool connected = false;
+bool creds_ok = false;   // 凭据为空时停用涂鸦通道(避免重连循环阻塞主循环)
 
 static char gw_dev[32] = "";
 static char user[128] = "";
@@ -177,6 +178,7 @@ void reconnect() {
 }
 
 void loop() {
+  if (!creds_ok) return;
   if (!client.connected()) { reconnect(); }
   client.loop();
 }
@@ -200,5 +202,7 @@ void setup(const BridgeConfig &cfg) {
   key[16] = 0;
   secure.setInsecure();
   client.setBufferSize(768);
+  creds_ok = strlen(user) && strlen(pass) && strlen(cid_client);
+  if (!creds_ok) Serial.println("[tuya] 凭据未配置,涂鸦通道停用(气候走 KNX,不受影响)");
 }
 }  // namespace tuya
