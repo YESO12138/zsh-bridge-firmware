@@ -1,5 +1,6 @@
 #include "bridge_mqtt.h"
 #include "gateway.h"
+#include <WiFi.h>
 #include <mbedtls/gcm.h>
 #include <time.h>
 #include <Preferences.h>
@@ -122,6 +123,9 @@ static void on_message(char *topic, byte *payload, unsigned int length) {
 }
 
 void reconnect() {
+  // ⚠️ 无 STA 网络(AP 配网模式/掉线)时直接跳过:TLS 连接尝试会阻塞 loop
+  // 数秒到十几秒,web 服务器 starvation → 配置页打不开
+  if (WiFi.status() != WL_CONNECTED) return;
   unsigned long now = millis();
   if (now - last_reconnect < 5000) return;
   last_reconnect = now;

@@ -738,10 +738,10 @@ void loop() {
     poll_once();
   }
 
-  // WiFi 重连
+  // WiFi 重连(⚠️ AP 配网模式下跳过:disconnect/reconnect 会扰动软 AP,手机连接被抖断)
   if (millis() - last_wifi_check > 30000) {
     last_wifi_check = millis();
-    if (WiFi.status() != WL_CONNECTED) {
+    if (!ap_mode && WiFi.status() != WL_CONNECTED) {
       WiFi.disconnect();
       WiFi.reconnect();
     }

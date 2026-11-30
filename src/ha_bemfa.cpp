@@ -1,4 +1,5 @@
 #include "bridge_mqtt.h"
+#include <WiFi.h>
 #include <WiFiClient.h>
 #include <Preferences.h>
 
@@ -83,6 +84,7 @@ static void on_connect(char *, byte *, unsigned int) {
 }
 
 void reconnect() {
+  if (WiFi.status() != WL_CONNECTED) return;  // AP 模式/掉线时跳过
   unsigned long now = millis();
   if (now - last_reconnect < 5000) return;
   last_reconnect = now;
