@@ -11,6 +11,7 @@
 #include "bridge_mqtt.h"
 #include "gateway.h"
 #include "bemfa_api.h"
+#include "webui.h"
 
 // 全局网关实例(main 持有,指针传给桥)
 static GatewaySide gw("", "", "");
@@ -195,26 +196,45 @@ static String step_row(int no, const char *name, bool ok, const String &detail, 
 }
 
 static void handle_root() {
-  String ip = wifi_ok ? WiFi.localIP().toString() : String("(AP: 192.168.4.1)");
-  String detail_wifi = String("IP: ") + ip;
-  String detail_scan = String("灯光采集 ") + scan_hits.size() + " 条";
-  String html = "<html><head><meta charset=utf-8><title>桥配置向导</title></head><body>"
-                "<h2>全屋桥配置向导</h2>";
-  html += step_row(1, "连接 WiFi", wifi_ok, detail_wifi, "/setup/wifi");
-  html += step_row(2, "连接中枢网关", gw_ok, String(gw_ok ? "登录正常" : "未验证/失败"), "/setup/gw");
-  html += step_row(3, "巴法云", strlen(cfg.bemfa_uid) > 0, String(strlen(cfg.bemfa_uid) ? "uid 已配" : "uid 未配"), "/setup/bemfa");
-  html += step_row(4, "认证配置(涂鸦会话)", tuya::connected, String(tuya::connected ? "已连接" : "未连接"), "/setup/tuya");
-  html += step_row(5, "验证", scan_hits.size() > 0, detail_scan, "/setup/verify");
-  html += "<p>—— 常用工具 ——</p>"
-          "<p><a href=/topics>主题绑定</a> | <a href=/btopic>巴法云主题云管理</a> | <a href=/scan>灯光扫描绑定</a> | <a href=/devices>设备对照表</a> | <a href=/advanced>高级配置(全量表单)</a></p>"
-          "</body></html>";
-  web.send(200, "text/html", html);
+  String body = "<h2>全屋桥配置向导</h2>"
+    "<div class=step id=s1><div class='num todo' id=c1>1</div><div><a href=/setup/wifi>连接 WiFi</a><div class=det id=d1>…</div></div></div>"
+    "<div class=step id=s2><div class='num todo' id=c2>2</div><div><a href=/setup/gw>连接中枢网关</a><div class=det id=d2>…</div></div></div>"
+    "<div class=step id=s3><div class='num todo' id=c3>3</div><div><a href=/setup/bemfa>巴法云</a><div class=det id=d3>…</div></div></div>"
+    "<div class=step id=s4><div class='num todo' id=c4>4</div><div><a href=/setup/tuya>认证配置(涂鸦会话)</a><div class=det id=d4>…</div></div></div>"
+    "<div class=step id=s5><div class='num todo' id=c5>5</div><div><a href=/setup/verify>验证</a><div class=det id=d5>…</div></div></div>"
+    "<p>—— 常用工具 ——</p><div class=nav>"
+    "<a href=/topics>主题绑定</a><a href=/btopic>巴法云主题云管理</a><a href=/scan>灯光扫描绑定</a>"
+    "<a href=/devices>设备对照表</a><a href=/advanced>高级配置</a></div>"
+    "<script>function up(){fetch('/api/status').then(r=>r.json()).then(s=>{"
+    "const set=(i,ok,txt)=>{const c=document.getElementById('c'+i),d=document.getElementById('d'+i);"
+    "if(!c)return;c.className='num '+(ok?'done':'todo');c.textContent=ok?'✓':i;d.textContent=txt;};"
+    "set(1,s.wifi,s.wifi?('IP '+s.ip):'热点 192.168.4.1');"
+    "set(2,s.gw,s.gw?'登录正常':'未验证/失败');"
+    "set(3,s.bemfa,s.bemfa?'uid 已配':'uid 未配');"
+    "set(4,s.tuya,s.tuya?'已连接':'未连接');"
+    "set(5,s.scan>0,s.scan+' 条灯光记录');"
+    "}).catch(()=>{})}up();setInterval(up,5000);</script>";
+  web.send(200, "text/html", webui_shell("配置向导", body));
 }
 
-// 步骤页公共头
+// 步骤页公共头(卡片化内容的前置)
 static String page_head(const char *title) {
-  return String("<html><head><meta charset=utf-8><title>") + title + "</title></head><body><h2>" + title +
-         "</h2><p><a href=/>&larr; 向导总览</a></p>";
+  return String("<h2>") + title + "</h2><p><a href=/>&larr; 向导总览</a></p>";
+}
+
+// /api/status:向导总览 5 秒轮询的数据源
+static void handle_api_status() {
+  JsonDocument doc;
+  doc["wifi"] = wifi_ok;
+  doc["ip"] = WiFi.localIP().toString();
+  doc["ap"] = ap_mode;
+  doc["gw"] = gw_ok;
+  doc["bemfa"] = strlen(cfg.bemfa_uid) > 0;
+  doc["tuya"] = tuya::connected;
+  doc["scan"] = scan_hits.size();
+  String out;
+  serializeJson(doc, out);
+  web.send(200, "application/json", out);
 }
 
 // 步骤 1:WiFi
@@ -228,7 +248,7 @@ static void handle_setup_wifi() {
           "WiFi 名称: <input name=wifi_ssid><br>"
           "WiFi 密码: <input name=wifi_pass type=password><br>"
           "<input type=submit value=连接></form>";
-  web.send(200, "text/html", html);
+  web.send(200, "text/html", webui_shell("第1步 连接 WiFi", html));
 }
 
 // 步骤 2:中枢网关
@@ -242,7 +262,7 @@ static void handle_setup_gw() {
            "网关账号: <input name=gw_user value='" + String(cfg.gw_user) + "'><br>"
            "网关密码: <input name=gw_pass type=password value='" + String(cfg.gw_pass) + "'><br>"
            "<input type=submit value=保存并测试></form>";
-  web.send(200, "text/html", html);
+  web.send(200, "text/html", webui_shell("第2步 连接中枢网关", html));
 }
 
 // 步骤 3:巴法云
@@ -255,7 +275,7 @@ static void handle_setup_bemfa() {
            "bemfa uid: <input name=bemfa_uid size=36 value='" + String(cfg.bemfa_uid) + "'><br>"
            "<input type=submit value=保存并测试></form>"
            "<p>配好后到 <a href=/btopic>巴法云主题云管理</a> 建主题(小爱入口主题必须在 MQTT 设备云)。</p>";
-  web.send(200, "text/html", html);
+  web.send(200, "text/html", webui_shell("第3步 巴法云", html));
 }
 
 // 步骤 4:认证配置(涂鸦会话)
@@ -271,7 +291,7 @@ static void handle_setup_tuya() {
            "会话 localKey(16位): <input name=session_key value='" + String(cfg.session_key) + "'><br>"
            "网关 devId(HC5): <input name=gw_dev size=26 value='" + String(cfg.gateway_dev_id) + "'><br>"
            "<input type=submit value=保存并测试></form>";
-  web.send(200, "text/html", html);
+  web.send(200, "text/html", webui_shell("第4步 认证配置", html));
 }
 
 // 步骤 5:验证
@@ -285,7 +305,7 @@ static void handle_setup_verify() {
            "绑定主题到回路 → 发送验证(真语音链路)。</p>"
            "<p><b>语音验证</b>:巴法云主题建好后,直接对小爱说话(主题必须在 MQTT 设备云,见 <a href=/btopic>巴法云主题管理</a>)。</p>"
            "<p><b>自动化/状态</b>:<a href=/topics>主题绑定列表</a> | <a href=/devices>设备对照表</a></p>";
-  web.send(200, "text/html", html);
+  web.send(200, "text/html", webui_shell("第5步 验证", html));
 }
 
 // 统一保存:按 step 保存对应字段并立即实测
@@ -299,9 +319,9 @@ static void handle_setup_save() {
       wp.putString("pass", web.arg("wifi_pass"));
       wp.end();
     }
-    web.send(200, "text/html", String("已保存 WiFi。") +
+    web.send(200, "text/html", webui_shell("WiFi", String("已保存 WiFi。") +
              (ap_mode ? "板子正在切换网络,本热点会断开;连上同一 WiFi 后用新 IP 访问向导。" :
-                        "正在重连…稍后回向导总览看结果。"));
+                        "正在重连…稍后回向导总览看结果。")));
     delay(1500);
     WiFi.mode(WIFI_AP_STA);
     WiFi.disconnect();
@@ -330,7 +350,7 @@ static void handle_setup_save() {
       JsonDocument doc;
       if (deserializeJson(doc, mods) == DeserializationError::Ok) count = doc["data"].as<JsonArray>().size();
     }
-    web.send(200, "text/html", String(gw_ok ? "✅ 网关登录+模块加载正常(" : "❌ 连接失败(") + count + " 模块)。<a href=/setup/gw>重试</a> | <a href=/setup/bemfa>下一步:巴法云 →</a>");
+    web.send(200, "text/html", webui_shell("网关", String(gw_ok ? "✅ 网关登录+模块加载正常(" : "❌ 连接失败(") + count + " 模块)。<a href=/setup/gw>重试</a> | <a href=/setup/bemfa>下一步:巴法云 →</a>"));
     return;
   }
   if (step == "bemfa") {
@@ -344,8 +364,8 @@ static void handle_setup_save() {
       JsonDocument doc;
       if (deserializeJson(doc, j) == DeserializationError::Ok) count = doc["data"]["data"].as<JsonArray>().size();
     }
-    web.send(200, "text/html", String(ok ? "✅ 巴法云 API 正常,MQTT 云现有 " : "❌ 查询失败(uid 无效或网络不通),") + count +
-             " 个主题。<a href=/btopic>主题云管理</a> | <a href=/setup/tuya>下一步:认证配置 →</a>");
+    web.send(200, "text/html", webui_shell("巴法云", String(ok ? "✅ 巴法云 API 正常,MQTT 云现有 " : "❌ 查询失败(uid 无效或网络不通),") + count +
+             " 个主题。<a href=/btopic>主题云管理</a> | <a href=/setup/tuya>下一步:认证配置 →</a>"));
     return;
   }
   if (step == "tuya") {
@@ -357,11 +377,11 @@ static void handle_setup_save() {
     config_save(cfg);
     tuya::setup(cfg);
     bool ok = tuya::reconnect_now();
-    web.send(200, "text/html", String(ok ? "✅ 涂鸦云已连接(会话有效)" : "❌ 连接失败(会话过期或参数错;串口看 CONNACK)") +
-             "。<a href=/setup/tuya>重试</a> | <a href=/setup/verify>下一步:验证 →</a>");
+    web.send(200, "text/html", webui_shell("涂鸦认证", String(ok ? "✅ 涂鸦云已连接(会话有效)" : "❌ 连接失败(会话过期或参数错;串口看 CONNACK)") +
+             "。<a href=/setup/tuya>重试</a> | <a href=/setup/verify>下一步:验证 →</a>"));
     return;
   }
-  web.send(200, "text/html", "未知步骤。<a href=/>返回</a>");
+  web.send(200, "text/html", webui_shell("配置", "未知步骤。<a href=/>返回</a>"));
 }
 
 // 高级配置(旧全量表单,向导之外的后门)
@@ -379,8 +399,8 @@ static void handle_advanced() {
                 "网关账号: <input name=gw_user value='" + String(cfg.gw_user) + "'><br>"
                 "网关密码: <input name=gw_pass value='" + String(cfg.gw_pass) + "'><br>"
                 "<input type=submit value=保存并重启></form>"
-                "<p><a href=/>返回向导</a></p></body></html>");
-  web.send(200, "text/html", html);
+                "<p><a href=/>返回向导</a></p>");
+  web.send(200, "text/html", webui_shell("高级配置", html));
 }
 
 static void handle_save() {
@@ -480,6 +500,7 @@ void setup() {
   web.on("/setup/verify", HTTP_GET, handle_setup_verify);
   web.on("/setup/save", HTTP_POST, handle_setup_save);
   web.on("/advanced", HTTP_GET, handle_advanced);
+  web.on("/api/status", HTTP_GET, handle_api_status);
   web.on("/save", HTTP_POST, handle_save);
   web.on("/topics", HTTP_GET, []() {
     String html = "<html><head><meta charset=utf-8><title>主题管理</title></head><body>"
@@ -511,14 +532,14 @@ void setup() {
                 "</select><br>"
             "主状态 dp: <input name=dp value=1><br>"
             "<input type=submit value=添加></form>"
-            "<p><a href=/>返回配置页</a></p></body></html>";
-    web.send(200, "text/html", html);
+            "<p><a href=/>返回配置页</a></p>";
+    web.send(200, "text/html", webui_shell("主题绑定", html));
   });
   web.on("/topics/add", HTTP_POST, []() {
     if (web.hasArg("topic") && web.hasArg("device") && web.hasArg("kind"))
       bemfa::add_topic(web.arg("topic").c_str(), web.arg("device").c_str(),
                        web.arg("kind").c_str(), web.arg("dp").length() ? web.arg("dp").c_str() : "1");
-    web.send(200, "text/html", "已添加,新增主题即时订阅生效。<a href=/topics>返回</a>");
+    web.send(200, "text/html", webui_shell("主题绑定", "已添加,新增主题即时订阅生效。<a href=/topics>返回</a>"));
   });
   web.on("/devices", HTTP_GET, []() {
     String html = "<html><head><meta charset=utf-8><title>设备对照表</title></head><body>"
@@ -530,12 +551,12 @@ void setup() {
               "</td><td>" + (dev.knx_sw ? dev.knx_sw : "-") + "</td><td>" +
               (dev.knx_temp ? dev.knx_temp : "-") + "</td><td>" + (dev.module[0] ? dev.module : "-") + "</td></tr>";
     }
-    html += "</table><p><a href=/topics>返回主题管理</a> | <a href=/>返回配置页</a></p></body></html>";
-    web.send(200, "text/html", html);
+    html += "</table><p><a href=/topics>返回主题管理</a> | <a href=/>返回配置页</a></p>";
+    web.send(200, "text/html", webui_shell("设备对照表", html));
   });
   web.on("/topics/del", HTTP_POST, []() {
     if (web.hasArg("topic")) bemfa::del_topic(web.arg("topic").c_str());
-    web.send(200, "text/html", "已删除。<a href=/topics>返回</a>");
+    web.send(200, "text/html", webui_shell("主题绑定", "已删除。<a href=/topics>返回</a>"));
   });
 
   // ===== 巴法云主题云管理(创建/删除/MQTT 云迁移;只需 uid,无需账号密码)=====
@@ -573,18 +594,18 @@ void setup() {
             "<input type=submit value=创建到MQTT云></form>"
             "<form method=POST action=/btopic/migrate>"
             "<input type=submit value='一键迁移:TCP云全部→MQTT云'></form>"
-            "<p><a href=/topics>本地主题绑定</a> | <a href=/scan>灯光扫描绑定</a> | <a href=/>返回配置页</a></p></body></html>";
-    web.send(200, "text/html", html);
+            "<p><a href=/topics>本地主题绑定</a> | <a href=/scan>灯光扫描绑定</a> | <a href=/>返回配置页</a></p>";
+    web.send(200, "text/html", webui_shell("巴法云主题云管理", html));
   });
   web.on("/btopic/create", HTTP_POST, []() {
     String topic = web.arg("topic"), name = web.arg("name");
     bool ok = bemfa_api::create_topic(cfg.bemfa_uid, topic.c_str(), 3, name.c_str());
-    web.send(200, "text/html", String(ok ? "✓ 已创建到 MQTT 设备云" : "✗ 创建失败(看串口日志)") +
-             "。<a href=/btopic>返回</a>");
+    web.send(200, "text/html", webui_shell("巴法云主题", String(ok ? "✓ 已创建到 MQTT 设备云" : "✗ 创建失败(看串口日志)") +
+             "。<a href=/btopic>返回</a>"));
   });
   web.on("/btopic/delete", HTTP_POST, []() {
     bool ok = bemfa_api::delete_topic(cfg.bemfa_uid, web.arg("topic").c_str(), 3);
-    web.send(200, "text/html", String(ok ? "✓ 已删除" : "✗ 删除失败") + "。<a href=/btopic>返回</a>");
+    web.send(200, "text/html", webui_shell("巴法云主题", String(ok ? "✓ 已删除" : "✗ 删除失败") + "。<a href=/btopic>返回</a>"));
   });
   web.on("/btopic/migrate", HTTP_GET, []() {
     String j1 = bemfa_api::all_topics(cfg.bemfa_uid, 1);
@@ -599,8 +620,8 @@ void setup() {
         delay(200);
       }
     }
-    web.send(200, "text/html", String("迁移完成:成功 ") + ok + " 个,失败 " + fail +
-             " 个。<a href=/btopic>返回查看</a>");
+    web.send(200, "text/html", webui_shell("主题迁移", String("迁移完成:成功 ") + ok + " 个,失败 " + fail +
+             " 个。<a href=/btopic>返回查看</a>"));
   });
 
   // ===== 灯光扫描(墙面板回路发现)+ 主题绑定 + 控制验证 =====
@@ -642,23 +663,23 @@ void setup() {
             "主题名: <input name=topic><br>"
             "动作: <select name=value><option value=true>开</option><option value=false>关</option></select>"
             "<input type=submit value=发送验证></form>"
-            "<p><a href=/topics>本地绑定列表</a> | <a href=/btopic>巴法云主题管理</a> | <a href=/>返回配置页</a></p></body></html>";
-    web.send(200, "text/html", html);
+            "<p><a href=/topics>本地绑定列表</a> | <a href=/btopic>巴法云主题管理</a> | <a href=/>返回配置页</a></p>";
+    web.send(200, "text/html", webui_shell("灯光扫描", html));
   });
   web.on("/scan/start", HTTP_POST, []() {
     int dur = web.arg("dur").toInt();
-    if (dur <= 0) { scan_active = false; web.send(200, "text/html", "已停止。<a href=/scan>返回</a>"); return; }
+    if (dur <= 0) { scan_active = false; web.send(200, "text/html", webui_shell("灯光扫描", "已停止。<a href=/scan>返回</a>")); return; }
     scan_hits.clear();
     scan_active = true;
     scan_deadline = millis() + (unsigned long)dur * 1000UL;
     bool q = tuya::publish_query();
-    web.send(200, "text/html", String("开始采集 ") + dur + " 秒(sigQry " + (q ? "已发" : "未发,涂鸦未连") +
-             ")。<a href=/scan>实时查看</a>");
+    web.send(200, "text/html", webui_shell("灯光扫描", String("开始采集 ") + dur + " 秒(sigQry " + (q ? "已发" : "未发,涂鸦未连") +
+             ")。<a href=/scan>实时查看</a>"));
   });
   web.on("/scan/bind", HTTP_POST, []() {
     String topic = web.arg("topic"), cid = web.arg("cid"), dp = web.arg("dp"), kind = web.arg("kind");
     if (!topic.length() || !cid.length() || !dp.length()) {
-      web.send(200, "text/html", "参数不全。<a href=/scan>返回</a>");
+      web.send(200, "text/html", webui_shell("灯光扫描", "参数不全。<a href=/scan>返回</a>"));
       return;
     }
     bemfa::add_topic(topic.c_str(), cid.c_str(), kind.c_str(), dp.c_str());
@@ -668,7 +689,7 @@ void setup() {
       msg += String(ok ? ";✓ 云端主题已创建" : ";✗ 云端创建失败(看串口)");
     }
     msg += String("。<a href=/scan/verify?topic=") + topic + ">去验证</a> | <a href=/scan>返回</a>";
-    web.send(200, "text/html", msg);
+    web.send(200, "text/html", webui_shell("绑定结果", msg));
   });
   web.on("/scan/verify", HTTP_GET, []() {
     web.send(200, "text/html", "请用 POST 提交。<a href=/scan>返回</a>");
@@ -692,8 +713,8 @@ void setup() {
         }
       }
     }
-    web.send(200, "text/html", String(sent ? "✓ 已按真实语音链路发送 " : "✗ 未找到绑定 ") +
-             "（观察灯光动作）。<a href=/scan>返回</a>");
+    web.send(200, "text/html", webui_shell("验证", String(sent ? "✓ 已按真实语音链路发送 " : "✗ 未找到绑定 ") +
+             "（观察灯光动作）。<a href=/scan>返回</a>"));
   });
   web.begin();
 }
