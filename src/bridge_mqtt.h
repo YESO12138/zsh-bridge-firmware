@@ -22,6 +22,7 @@ extern bool connected;
 void setup(const BridgeConfig &cfg);
 void loop();
 bool publish_dps(const char *cid, const char *dp, const char *value, uint8_t ctype);
+bool publish_query();   // sigQry:触发网关全量状态上报(灯光扫描用)
 }  // namespace tuya
 
 // ===== bemfa MQTT(米家/小爱入口,双主题)=====

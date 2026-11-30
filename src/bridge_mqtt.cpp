@@ -191,6 +191,40 @@ bool publish_dps(const char *cid, const char *dp, const char *value, uint8_t cty
   return client.publish(out_topic.c_str(), out, out_len, false);
 }
 
+// sigQry(信号/状态查询):atop proto 0005,明文 {"reqType":"sigQry"} protocol 22
+// marker 沿用本会话控制帧值(自家 14fe00);触发网关向云端刷状态报告 → mb/in → state_cb
+bool publish_query() {
+  if (!connected) return false;
+  seq++;
+  JsonDocument doc;
+  doc["data"]["reqType"] = "sigQry";
+  doc["protocol"] = 22;
+  doc["t"] = (uint32_t)time(nullptr);
+  char pt[128];
+  size_t pt_len = serializeJson(doc, pt, sizeof(pt));
+  if (pt_len == 0 || pt_len >= sizeof(pt)) return false;
+
+  uint8_t header[12];
+  header[0] = '2'; header[1] = '.'; header[2] = '3';
+  uint32_t seq_be = htonl(seq);
+  memcpy(header + 3, &seq_be, 4);
+  header[7] = 0x00; header[8] = 0x05;              // proto 0005
+  header[9] = 0x14; header[10] = 0xfe; header[11] = 0x00;
+
+  uint8_t nonce[12];
+  for (int i = 0; i < 12; i++) nonce[i] = random(256);
+  uint8_t ctb[192];
+  if (!gcm_crypt(true, key, nonce, header, 12, (const uint8_t *)pt, pt_len, ctb, ctb + pt_len)) return false;
+
+  uint8_t out[224];
+  memcpy(out, header, 12);
+  memcpy(out + 12, nonce, 12);
+  memcpy(out + 24, ctb, pt_len + 16);
+  size_t out_len = 24 + pt_len + 16;
+  String out_topic = String("smart/mb/out/") + gw_dev;
+  return client.publish(out_topic.c_str(), out, out_len, false);
+}
+
 void setup(const BridgeConfig &cfg) {
   strlcpy(gw_dev, cfg.gateway_dev_id, sizeof(gw_dev));
   strlcpy(user, cfg.tuya_user, sizeof(user));

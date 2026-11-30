@@ -10,6 +10,7 @@
 #include "config_store.h"
 #include "bridge_mqtt.h"
 #include "gateway.h"
+#include "bemfa_api.h"
 
 // 全局网关实例(main 持有,指针传给桥)
 static GatewaySide gw("", "", "");
@@ -35,12 +36,33 @@ static const char *aid_of(const char *cid) {
   return nullptr;
 }
 
+// ================= 灯光扫描(目录采集模式)=================
+// state_cb 期间收集 (cid, dp, value);触发:sigQry + 用户按墙面板
+static bool scan_active = false;
+static unsigned long scan_deadline = 0;
+struct ScanHit { String cid, dp, val; };
+static std::vector<ScanHit> scan_hits;
+static void scan_feed(const char *cid, const char *dp, const char *value) {
+  for (auto &h : scan_hits)
+    if (h.cid == cid && h.dp == dp) { h.val = value; return; }
+  scan_hits.push_back({cid, dp, value});
+  Serial.printf("[scan] %s dp%s=%s (累计 %d)\n", cid, dp, value, (int)scan_hits.size());
+}
+
 // ================= 命令路由(KNX 本地直控,毫秒级)=================
 static void route_state(const char *aid, const char *dp, const char *value);
 static void route_command(const char *aid, const char *dp, const char *value, uint8_t ctype) {
-  (void)ctype;  // 全本地执行,ctype 仅作日志
   const DevEntry *dev = find_dev(aid);
-  if (!dev) { Serial.printf("[exec] 未知设备 %s\n", aid); return; }
+  if (!dev) {
+    // 静态表没有 → aid 字段即涂鸦 nodeId(主题绑定的面板回路,cid 直控)
+    if (tuya::publish_dps(aid, dp, value, ctype)) {
+      Serial.printf("[exec] %s dp%s=%s via 涂鸦云 cid直控 ctype%d\n", aid, dp, value, ctype);
+      bemfa::sync_state(aid, dp, value);
+      return;
+    }
+    Serial.printf("[exec] 未知设备 %s 且涂鸦云未连\n", aid);
+    return;
+  }
   bool bval = (strcmp(value, "true") == 0);
   int ival = atoi(value);
 
@@ -182,7 +204,7 @@ static void handle_root() {
                 "网关账号: <input name=gw_user value='" + String(cfg.gw_user) + "'><br>"
                 "网关密码: <input name=gw_pass value='" + String(cfg.gw_pass) + "'><br>"
                 "<input type=submit value=保存并重启></form>"
-                "<p><a href=/topics>主题管理(米家/小爱入口)</a> | <a href=/devices>设备对照表</a></p></body></html>";
+                "<p><a href=/topics>主题绑定(米家/小爱入口)</a> | <a href=/btopic>巴法云主题云管理</a> | <a href=/scan>灯光扫描绑定</a> | <a href=/devices>设备对照表</a></p></body></html>";
   web.send(200, "text/html", html);
 }
 
@@ -260,8 +282,10 @@ void setup() {
   // 回调接线(bemfa/HA 命令 → route_command;涂鸦状态 cid→aid → route_state)
   command_cb = route_command;
   state_cb = [](const char *cid, const char *dp, const char *value) {
+    if (scan_active) scan_feed(cid, dp, value);
     const char *aid = aid_of(cid);
     if (aid) route_state(aid, dp, value);
+    else bemfa::sync_state(cid, dp, value);  // cid 直绑主题的状态回显
   };
 
   // 网关 + 三路 MQTT(气候 KNX 直控;灯光/窗帘涂鸦 ctype;状态 queryKnx 轮询 + 涂鸦回执)
@@ -331,6 +355,164 @@ void setup() {
     if (web.hasArg("topic")) bemfa::del_topic(web.arg("topic").c_str());
     web.send(200, "text/html", "已删除。<a href=/topics>返回</a>");
   });
+
+  // ===== 巴法云主题云管理(创建/删除/MQTT 云迁移;只需 uid,无需账号密码)=====
+  web.on("/btopic", HTTP_GET, []() {
+    String html = "<html><head><meta charset=utf-8><title>巴法云主题</title></head><body>"
+                  "<h2>巴法云主题云管理</h2>"
+                  "<h3>MQTT 设备云(type=3,小爱入口必须在这)</h3><ul>";
+    String j3 = bemfa_api::all_topics(cfg.bemfa_uid, 3);
+    {
+      JsonDocument doc;
+      if (deserializeJson(doc, j3) == DeserializationError::Ok) {
+        for (JsonObject o : doc["data"]["data"].as<JsonArray>()) {
+          html += "<li>" + String(o["topic"].as<const char*>()) + " (" + String(o["name"].as<const char*>()) +
+                  ") <form style=display:inline method=POST action=/btopic/delete>"
+                  "<input type=hidden name=topic value='" + String(o["topic"].as<const char*>()) +
+                  "'><input type=submit value=删除云端></form></li>";
+        }
+      }
+    }
+    html += "</ul><h3>TCP 智能云(type=1,旧主题;小爱收不到,建议迁移)</h3><ul>";
+    String j1 = bemfa_api::all_topics(cfg.bemfa_uid, 1);
+    {
+      JsonDocument doc;
+      if (deserializeJson(doc, j1) == DeserializationError::Ok) {
+        for (JsonObject o : doc["data"]["data"].as<JsonArray>()) {
+          html += "<li>" + String(o["topic"].as<const char*>()) + " (" + String(o["name"].as<const char*>()) + ")</li>";
+        }
+      }
+    }
+    html += "</ul>"
+            "<h3>创建主题(自动带类型后缀校验:001插座/002灯/003风扇/005空调/009窗帘)</h3>"
+            "<form method=POST action=/btopic/create>"
+            "主题名: <input name=topic><br>"
+            "显示名: <input name=name><br>"
+            "<input type=submit value=创建到MQTT云></form>"
+            "<form method=POST action=/btopic/migrate>"
+            "<input type=submit value='一键迁移:TCP云全部→MQTT云'></form>"
+            "<p><a href=/topics>本地主题绑定</a> | <a href=/scan>灯光扫描绑定</a> | <a href=/>返回配置页</a></p></body></html>";
+    web.send(200, "text/html", html);
+  });
+  web.on("/btopic/create", HTTP_POST, []() {
+    String topic = web.arg("topic"), name = web.arg("name");
+    bool ok = bemfa_api::create_topic(cfg.bemfa_uid, topic.c_str(), 3, name.c_str());
+    web.send(200, "text/html", String(ok ? "✓ 已创建到 MQTT 设备云" : "✗ 创建失败(看串口日志)") +
+             "。<a href=/btopic>返回</a>");
+  });
+  web.on("/btopic/delete", HTTP_POST, []() {
+    bool ok = bemfa_api::delete_topic(cfg.bemfa_uid, web.arg("topic").c_str(), 3);
+    web.send(200, "text/html", String(ok ? "✓ 已删除" : "✗ 删除失败") + "。<a href=/btopic>返回</a>");
+  });
+  web.on("/btopic/migrate", HTTP_GET, []() {
+    String j1 = bemfa_api::all_topics(cfg.bemfa_uid, 1);
+    int ok = 0, fail = 0;
+    JsonDocument doc;
+    if (deserializeJson(doc, j1) == DeserializationError::Ok) {
+      for (JsonObject o : doc["data"]["data"].as<JsonArray>()) {
+        const char *t = o["topic"] | "";
+        const char *n = o["name"] | "";
+        if (bemfa_api::create_topic(cfg.bemfa_uid, t, 3, n)) ok++;
+        else fail++;
+        delay(200);
+      }
+    }
+    web.send(200, "text/html", String("迁移完成:成功 ") + ok + " 个,失败 " + fail +
+             " 个。<a href=/btopic>返回查看</a>");
+  });
+
+  // ===== 灯光扫描(墙面板回路发现)+ 主题绑定 + 控制验证 =====
+  web.on("/scan", HTTP_GET, []() {
+    String html = "<html><head><meta charset=utf-8>";
+    if (scan_active) html += "<meta http-equiv=refresh content=5>";
+    html += "<title>灯光扫描</title></head><body><h2>灯光扫描(目录采集)</h2>";
+    if (scan_active) {
+      html += "<p><b>采集中</b>——现在去按墙面板的每个键、开关每路灯;每 5 秒自动刷新。</p><table border=1 cellpadding=4>"
+              "<tr><th>cid(nodeId)</th><th>dp</th><th>当前值</th></tr>";
+      for (auto &h : scan_hits)
+        html += "<tr><td>" + h.cid + "</td><td>" + h.dp + "</td><td>" + h.val + "</td></tr>";
+      html += "</table><form method=POST action=/scan/start><input type=hidden name=dur value=0>"
+              "<input type=submit value=停止></form>";
+    } else {
+      html += "<p>开始采集后:① 设备会发 sigQry 拉一次全量状态 ② 你按墙面板每个键/开关每路灯,"
+              "回报会实时进表(墙面板回路 dp=灯回路地址)。</p>"
+              "<form method=POST action=/scan/start>采集时长(秒): <input name=dur value=120>"
+              "<input type=submit value=开始采集></form>";
+      if (scan_hits.size()) {
+        html += "<h3>上次采集结果(" + String(scan_hits.size()) + " 条)</h3><table border=1 cellpadding=4>"
+                "<tr><th>cid</th><th>dp</th><th>值</th></tr>";
+        for (auto &h : scan_hits)
+          html += "<tr><td>" + h.cid + "</td><td>" + h.dp + "</td><td>" + h.val + "</td></tr>";
+        html += "</table>";
+      }
+    }
+    html += "<h3>绑定主题到回路</h3><form method=POST action=/scan/bind>"
+            "主题名: <input name=topic><br>"
+            "cid(nodeId): <input name=cid size=36><br>"
+            "dp: <input name=dp size=4><br>"
+            "类型: <select name=kind>"
+                "<option value=light>灯(002)</option>"
+                "<option value=curtain>窗帘(009)</option>"
+                "<option value=switch>开关(006)</option></select><br>"
+            "同时创建到巴法云 MQTT 云: <input type=checkbox name=cloud value=1 checked><br>"
+            "<input type=submit value=绑定></form>"
+            "<h3>绑定后验证(真控制)</h3><form method=POST action=/scan/verify>"
+            "主题名: <input name=topic><br>"
+            "动作: <select name=value><option value=true>开</option><option value=false>关</option></select>"
+            "<input type=submit value=发送验证></form>"
+            "<p><a href=/topics>本地绑定列表</a> | <a href=/btopic>巴法云主题管理</a> | <a href=/>返回配置页</a></p></body></html>";
+    web.send(200, "text/html", html);
+  });
+  web.on("/scan/start", HTTP_POST, []() {
+    int dur = web.arg("dur").toInt();
+    if (dur <= 0) { scan_active = false; web.send(200, "text/html", "已停止。<a href=/scan>返回</a>"); return; }
+    scan_hits.clear();
+    scan_active = true;
+    scan_deadline = millis() + (unsigned long)dur * 1000UL;
+    bool q = tuya::publish_query();
+    web.send(200, "text/html", String("开始采集 ") + dur + " 秒(sigQry " + (q ? "已发" : "未发,涂鸦未连") +
+             ")。<a href=/scan>实时查看</a>");
+  });
+  web.on("/scan/bind", HTTP_POST, []() {
+    String topic = web.arg("topic"), cid = web.arg("cid"), dp = web.arg("dp"), kind = web.arg("kind");
+    if (!topic.length() || !cid.length() || !dp.length()) {
+      web.send(200, "text/html", "参数不全。<a href=/scan>返回</a>");
+      return;
+    }
+    bemfa::add_topic(topic.c_str(), cid.c_str(), kind.c_str(), dp.c_str());
+    String msg = "✓ 本地绑定已生效(即时订阅)";
+    if (web.hasArg("cloud") && web.arg("cloud") == "1") {
+      bool ok = bemfa_api::create_topic(cfg.bemfa_uid, topic.c_str(), 3, String(cid + " dp" + dp).c_str());
+      msg += String(ok ? ";✓ 云端主题已创建" : ";✗ 云端创建失败(看串口)");
+    }
+    msg += String("。<a href=/scan/verify?topic=") + topic + ">去验证</a> | <a href=/scan>返回</a>";
+    web.send(200, "text/html", msg);
+  });
+  web.on("/scan/verify", HTTP_GET, []() {
+    web.send(200, "text/html", "请用 POST 提交。<a href=/scan>返回</a>");
+  });
+  web.on("/scan/verify", HTTP_POST, []() {
+    String topic = web.arg("topic"), value = web.arg("value");
+    // 从本地绑定表找到该主题的 (设备, dp, kind) → 走真实语音执行链
+    String tj = bemfa::topics_json();
+    JsonDocument doc;
+    bool sent = false;
+    if (deserializeJson(doc, tj) == DeserializationError::Ok) {
+      for (JsonObject o : doc.as<JsonArray>()) {
+        if (strcmp(o["topic"] | "", topic.c_str()) == 0) {
+          const char *dev = o["device"] | "";
+          const char *dp = o["dp"] | "1";
+          const char *kind = o["kind"] | "light";
+          uint8_t ctype = (strcmp(kind, "ac") == 0) ? 0 : 1;
+          route_command(dev, dp, value.c_str(), ctype);
+          sent = true;
+          break;
+        }
+      }
+    }
+    web.send(200, "text/html", String(sent ? "✓ 已按真实语音链路发送 " : "✗ 未找到绑定 ") +
+             "（观察灯光动作）。<a href=/scan>返回</a>");
+  });
   web.begin();
 }
 
@@ -340,6 +522,12 @@ void loop() {
   tuya::loop();
   bemfa::loop();
   ha::loop();
+
+  // 扫描窗口到期自动停止
+  if (scan_active && millis() > scan_deadline) {
+    scan_active = false;
+    Serial.printf("[scan] 采集结束,共 %d 条\n", (int)scan_hits.size());
+  }
 
   // 状态轮询:每 8s 查一个模块(顺序低频,避免打崩网关协议栈)
   if (millis() - last_poll > 8000) {
