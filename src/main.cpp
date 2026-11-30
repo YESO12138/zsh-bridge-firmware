@@ -206,13 +206,16 @@ static void handle_root() {
     "<a href=/topics>主题绑定</a><a href=/btopic>巴法云主题云管理</a><a href=/scan>灯光扫描绑定</a>"
     "<a href=/devices>设备对照表</a><a href=/advanced>高级配置</a></div>"
     "<script>function up(){fetch('/api/status').then(r=>r.json()).then(s=>{"
-    "const set=(i,ok,txt)=>{const c=document.getElementById('c'+i),d=document.getElementById('d'+i);"
-    "if(!c)return;c.className='num '+(ok?'done':'todo');c.textContent=ok?'✓':i;d.textContent=txt;};"
-    "set(1,s.wifi,s.wifi?('IP '+s.ip):'热点 192.168.4.1');"
-    "set(2,s.gw,s.gw?'登录正常':'未验证/失败');"
-    "set(3,s.bemfa,s.bemfa?'uid 已配':'uid 未配');"
-    "set(4,s.tuya,s.tuya?'已连接':'未连接');"
-    "set(5,s.scan>0,s.scan+' 条灯光记录');"
+    "const st={1:{ok:s.wifi,open:true,txt:s.wifi?('IP '+s.ip):'热点 192.168.4.1'},"
+    "2:{ok:s.gw,open:s.wifi,txt:!s.wifi?'🔒 先完成第1步':(s.gw?'登录正常':'待验证')},"
+    "3:{ok:s.bemfa,open:s.gw,txt:!s.gw?'🔒 先完成第2步':(s.bemfa?'uid 已配':'待配置')},"
+    "4:{ok:s.tuya,open:s.bemfa,txt:!s.bemfa?'🔒 先完成第3步':(s.tuya?'已连接':'待验证')},"
+    "5:{ok:s.scan>0,open:s.tuya,txt:!s.tuya?'🔒 先完成第4步':(s.scan+' 条灯光记录')}};"
+    "for(let i=1;i<=5;i++){const o=st[i],c=document.getElementById('c'+i),d=document.getElementById('d'+i),"
+    "w=document.getElementById('s'+i);if(!c)return;"
+    "c.className='num '+(o.ok?'done':(o.open?'todo':'lock'));"
+    "c.textContent=o.ok?'✓':(o.open?i:'🔒');d.textContent=o.txt;"
+    "w.className='step '+(o.ok?'done':(o.open?'todo':'lock'));}"
     "}).catch(()=>{})}up();setInterval(up,5000);</script>";
   web.send(200, "text/html", webui_shell("配置向导", body));
 }
@@ -252,7 +255,16 @@ static void handle_setup_wifi() {
 }
 
 // 步骤 2:中枢网关
+static bool wizard_locked(int no, bool ok, const char *msg) {
+  if (ok) return false;
+  web.send(200, "text/html", webui_shell("步骤未解锁",
+    String("<h2>🔒 第") + no + "步未解锁</h2><p class=dim>" + msg +
+    "</p><p><a href=/>← 返回向导总览</a></p>"));
+  return true;
+}
+
 static void handle_setup_gw() {
+  if (wizard_locked(2, wifi_ok, "先完成第 1 步:连接 WiFi")) return;
   String html = page_head("第2步 连接中枢网关(HC5)");
   html += String("<p>当前: ") + (gw_ok ? "✅ 登录正常" : "⬜ 未验证") +
            "(网关是 KNX 全屋执行的核心,连不上则只剩涂鸦云通路)</p>"
@@ -267,6 +279,7 @@ static void handle_setup_gw() {
 
 // 步骤 3:巴法云
 static void handle_setup_bemfa() {
+  if (wizard_locked(3, gw_ok, "先完成第 2 步:连接中枢网关")) return;
   String html = page_head("第3步 巴法云(米家/小爱入口)");
   html += String("<p>当前: ") + (strlen(cfg.bemfa_uid) ? String("✅ uid 已配") : String("⬜ 未配")) +
            "(uid = 巴法云控制台的私钥,主题创建/订阅全靠它;无需账号密码)</p>"
@@ -280,6 +293,7 @@ static void handle_setup_bemfa() {
 
 // 步骤 4:认证配置(涂鸦会话)
 static void handle_setup_tuya() {
+  if (wizard_locked(4, strlen(cfg.bemfa_uid) > 0, "先完成第 3 步:巴法云")) return;
   String html = page_head("第4步 认证配置(涂鸦会话,灯光/窗帘通路)");
   html += String("<p>当前: ") + (tuya::connected ? String("✅ 已连接") : String("⬜ 未连接")) +
            "(凭据来自智好生活 App 会话,抓包获取;灯光/窗帘面板回路走这条通路)</p>"
@@ -296,6 +310,7 @@ static void handle_setup_tuya() {
 
 // 步骤 5:验证
 static void handle_setup_verify() {
+  if (wizard_locked(5, tuya::connected, "先完成第 4 步:认证配置")) return;
   String html = page_head("第5步 验证");
   html += String("<p>链路状态:WiFi ") + (wifi_ok ? String("✅") : String("❌")) +
            " | 网关 " + (gw_ok ? String("✅") : String("❌")) +
@@ -338,6 +353,7 @@ static void handle_setup_save() {
     return;
   }
   if (step == "gw") {
+    if (wizard_locked(2, wifi_ok, "先完成第 1 步:连接 WiFi")) return;
     if (web.hasArg("gw_host")) strlcpy(cfg.gw_host, web.arg("gw_host").c_str(), sizeof(cfg.gw_host));
     if (web.hasArg("gw_user")) strlcpy(cfg.gw_user, web.arg("gw_user").c_str(), sizeof(cfg.gw_user));
     if (web.hasArg("gw_pass")) strlcpy(cfg.gw_pass, web.arg("gw_pass").c_str(), sizeof(cfg.gw_pass));
@@ -354,6 +370,7 @@ static void handle_setup_save() {
     return;
   }
   if (step == "bemfa") {
+    if (wizard_locked(3, gw_ok, "先完成第 2 步:连接中枢网关")) return;
     if (web.hasArg("bemfa_uid")) strlcpy(cfg.bemfa_uid, web.arg("bemfa_uid").c_str(), sizeof(cfg.bemfa_uid));
     config_save(cfg);
     bemfa::setup(cfg);
@@ -369,6 +386,7 @@ static void handle_setup_save() {
     return;
   }
   if (step == "tuya") {
+    if (wizard_locked(4, strlen(cfg.bemfa_uid) > 0, "先完成第 3 步:巴法云")) return;
     if (web.hasArg("tuya_user")) strlcpy(cfg.tuya_user, web.arg("tuya_user").c_str(), sizeof(cfg.tuya_user));
     if (web.hasArg("tuya_pass")) strlcpy(cfg.tuya_pass, web.arg("tuya_pass").c_str(), sizeof(cfg.tuya_pass));
     if (web.hasArg("tuya_cid")) strlcpy(cfg.tuya_client_id, web.arg("tuya_cid").c_str(), sizeof(cfg.tuya_client_id));

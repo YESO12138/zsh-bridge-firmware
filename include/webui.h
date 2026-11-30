@@ -21,7 +21,10 @@ a{color:var(--ac);text-decoration:none}a:hover{text-decoration:underline}
 .step .num{width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;flex-shrink:0}
 .step.done{border-color:#14532d}
 .step.done .num{background:var(--ok);color:#04210f}
-.step.todo .num{background:var(--line);color:var(--dim)}
+.step.todo .num{background:var(--ac);color:#04121f}
+.step.lock{opacity:.55}
+.step.lock .num{background:var(--line);color:var(--dim)}
+.step.lock a{color:var(--dim);pointer-events:none}
 .step a{font-weight:700;font-size:16px}
 .step .det{color:var(--dim);font-size:13px}
 input,select{background:#0b1220;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:14px;margin:4px 0;width:100%;max-width:520px}
