@@ -184,15 +184,190 @@ static void poll_once() {
   }
 }
 
-// ================= Web 配置页 =================
+// ================= Web 配置页(引导式向导)=================
+static bool gw_ok = false;   // 网关登录/模块加载最近一次结果(向导步骤 2)
+
+// 五步状态摘要行
+static String step_row(int no, const char *name, bool ok, const String &detail, const char *href) {
+  String mark = ok ? "✅" : "⬜";
+  return String("<p>") + mark + " 第" + no + "步 <a href='" + href + "'><b>" + name +
+         "</b></a> — " + detail + "</p>";
+}
+
 static void handle_root() {
-  String html = "<html><head><meta charset=utf-8><title>桥配置</title></head><body>"
-                "<h2>全屋桥配置</h2>"
-                "<h3>WiFi(首次必配)</h3>"
-                "WiFi 名称: <input name=wifi_ssid value=''><br>"
-                "WiFi 密码: <input name=wifi_pass type=password value=''><br>"
-                "<h3>服务凭据</h3>"
-                "<form method=POST action=/save>"
+  String ip = wifi_ok ? WiFi.localIP().toString() : String("(AP: 192.168.4.1)");
+  String detail_wifi = String("IP: ") + ip;
+  String detail_scan = String("灯光采集 ") + scan_hits.size() + " 条";
+  String html = "<html><head><meta charset=utf-8><title>桥配置向导</title></head><body>"
+                "<h2>全屋桥配置向导</h2>";
+  html += step_row(1, "连接 WiFi", wifi_ok, detail_wifi, "/setup/wifi");
+  html += step_row(2, "连接中枢网关", gw_ok, String(gw_ok ? "登录正常" : "未验证/失败"), "/setup/gw");
+  html += step_row(3, "巴法云", strlen(cfg.bemfa_uid) > 0, String(strlen(cfg.bemfa_uid) ? "uid 已配" : "uid 未配"), "/setup/bemfa");
+  html += step_row(4, "认证配置(涂鸦会话)", tuya::connected, String(tuya::connected ? "已连接" : "未连接"), "/setup/tuya");
+  html += step_row(5, "验证", scan_hits.size() > 0, detail_scan, "/setup/verify");
+  html += "<p>—— 常用工具 ——</p>"
+          "<p><a href=/topics>主题绑定</a> | <a href=/btopic>巴法云主题云管理</a> | <a href=/scan>灯光扫描绑定</a> | <a href=/devices>设备对照表</a> | <a href=/advanced>高级配置(全量表单)</a></p>"
+          "</body></html>";
+  web.send(200, "text/html", html);
+}
+
+// 步骤页公共头
+static String page_head(const char *title) {
+  return String("<html><head><meta charset=utf-8><title>") + title + "</title></head><body><h2>" + title +
+         "</h2><p><a href=/>&larr; 向导总览</a></p>";
+}
+
+// 步骤 1:WiFi
+static void handle_setup_wifi() {
+  String cur = wifi_ok ? String("✅ 已连接 ") + WiFi.localIP().toString()
+                       : String("❌ 未连接(若首次配置,本页在热点 192.168.4.1 下)");
+  String html = page_head("第1步 连接 WiFi");
+  html += String("<p>当前: ") + cur + "</p>"
+          "<form method=POST action=/setup/save>"
+          "<input type=hidden name=step value=wifi>"
+          "WiFi 名称: <input name=wifi_ssid><br>"
+          "WiFi 密码: <input name=wifi_pass type=password><br>"
+          "<input type=submit value=连接></form>";
+  web.send(200, "text/html", html);
+}
+
+// 步骤 2:中枢网关
+static void handle_setup_gw() {
+  String html = page_head("第2步 连接中枢网关(HC5)");
+  html += String("<p>当前: ") + (gw_ok ? "✅ 登录正常" : "⬜ 未验证") +
+           "(网关是 KNX 全屋执行的核心,连不上则只剩涂鸦云通路)</p>"
+           "<form method=POST action=/setup/save>"
+           "<input type=hidden name=step value=gw>"
+           "网关地址: <input name=gw_host value='" + String(cfg.gw_host) + "'><br>"
+           "网关账号: <input name=gw_user value='" + String(cfg.gw_user) + "'><br>"
+           "网关密码: <input name=gw_pass type=password value='" + String(cfg.gw_pass) + "'><br>"
+           "<input type=submit value=保存并测试></form>";
+  web.send(200, "text/html", html);
+}
+
+// 步骤 3:巴法云
+static void handle_setup_bemfa() {
+  String html = page_head("第3步 巴法云(米家/小爱入口)");
+  html += String("<p>当前: ") + (strlen(cfg.bemfa_uid) ? String("✅ uid 已配") : String("⬜ 未配")) +
+           "(uid = 巴法云控制台的私钥,主题创建/订阅全靠它;无需账号密码)</p>"
+           "<form method=POST action=/setup/save>"
+           "<input type=hidden name=step value=bemfa>"
+           "bemfa uid: <input name=bemfa_uid size=36 value='" + String(cfg.bemfa_uid) + "'><br>"
+           "<input type=submit value=保存并测试></form>"
+           "<p>配好后到 <a href=/btopic>巴法云主题云管理</a> 建主题(小爱入口主题必须在 MQTT 设备云)。</p>";
+  web.send(200, "text/html", html);
+}
+
+// 步骤 4:认证配置(涂鸦会话)
+static void handle_setup_tuya() {
+  String html = page_head("第4步 认证配置(涂鸦会话,灯光/窗帘通路)");
+  html += String("<p>当前: ") + (tuya::connected ? String("✅ 已连接") : String("⬜ 未连接")) +
+           "(凭据来自智好生活 App 会话,抓包获取;灯光/窗帘面板回路走这条通路)</p>"
+           "<form method=POST action=/setup/save>"
+           "<input type=hidden name=step value=tuya>"
+           "涂鸦 user: <input name=tuya_user size=60 value='" + String(cfg.tuya_user) + "'><br>"
+           "涂鸦 pass: <input name=tuya_pass value='" + String(cfg.tuya_pass) + "'><br>"
+           "涂鸦 clientId: <input name=tuya_cid size=60 value='" + String(cfg.tuya_client_id) + "'><br>"
+           "会话 localKey(16位): <input name=session_key value='" + String(cfg.session_key) + "'><br>"
+           "网关 devId(HC5): <input name=gw_dev size=26 value='" + String(cfg.gateway_dev_id) + "'><br>"
+           "<input type=submit value=保存并测试></form>";
+  web.send(200, "text/html", html);
+}
+
+// 步骤 5:验证
+static void handle_setup_verify() {
+  String html = page_head("第5步 验证");
+  html += String("<p>链路状态:WiFi ") + (wifi_ok ? String("✅") : String("❌")) +
+           " | 网关 " + (gw_ok ? String("✅") : String("❌")) +
+           " | 巴法云 uid " + (strlen(cfg.bemfa_uid) ? String("✅") : String("❌")) +
+           " | 涂鸦 " + (tuya::connected ? String("✅") : String("❌")) + "</p>"
+           "<p><b>灯光全链路验证</b>:到 <a href=/scan>灯光扫描绑定</a> 页 → 开始采集 → 按墙面板按键 → "
+           "绑定主题到回路 → 发送验证(真语音链路)。</p>"
+           "<p><b>语音验证</b>:巴法云主题建好后,直接对小爱说话(主题必须在 MQTT 设备云,见 <a href=/btopic>巴法云主题管理</a>)。</p>"
+           "<p><b>自动化/状态</b>:<a href=/topics>主题绑定列表</a> | <a href=/devices>设备对照表</a></p>";
+  web.send(200, "text/html", html);
+}
+
+// 统一保存:按 step 保存对应字段并立即实测
+static void handle_setup_save() {
+  String step = web.arg("step");
+  if (step == "wifi") {
+    if (web.hasArg("wifi_ssid") && web.arg("wifi_ssid").length() > 0) {
+      Preferences wp;
+      wp.begin("wifi", false);
+      wp.putString("ssid", web.arg("wifi_ssid"));
+      wp.putString("pass", web.arg("wifi_pass"));
+      wp.end();
+    }
+    web.send(200, "text/html", String("已保存 WiFi。") +
+             (ap_mode ? "板子正在切换网络,本热点会断开;连上同一 WiFi 后用新 IP 访问向导。" :
+                        "正在重连…稍后回向导总览看结果。"));
+    delay(1500);
+    WiFi.mode(WIFI_AP_STA);
+    WiFi.disconnect();
+    Preferences wp;
+    wp.begin("wifi", true);
+    String ssid = wp.getString("ssid", "");
+    String pass = wp.getString("pass", "");
+    wp.end();
+    WiFi.begin(ssid.c_str(), pass.c_str());
+    int wait = 0;
+    while (WiFi.status() != WL_CONNECTED && wait < 24) { delay(500); wait++; }
+    wifi_ok = WiFi.status() == WL_CONNECTED;
+    if (wifi_ok && ap_mode) { WiFi.softAPdisconnect(true); ap_mode = false; WiFi.mode(WIFI_STA); }
+    return;
+  }
+  if (step == "gw") {
+    if (web.hasArg("gw_host")) strlcpy(cfg.gw_host, web.arg("gw_host").c_str(), sizeof(cfg.gw_host));
+    if (web.hasArg("gw_user")) strlcpy(cfg.gw_user, web.arg("gw_user").c_str(), sizeof(cfg.gw_user));
+    if (web.hasArg("gw_pass")) strlcpy(cfg.gw_pass, web.arg("gw_pass").c_str(), sizeof(cfg.gw_pass));
+    config_save(cfg);
+    gw.configure(cfg.gw_host, cfg.gw_user, cfg.gw_pass);
+    String mods = gw.load_modules("-1");
+    gw_ok = mods.length() > 0 && mods.indexOf("\"code\":200") >= 0;
+    int count = 0;
+    if (gw_ok) {
+      JsonDocument doc;
+      if (deserializeJson(doc, mods) == DeserializationError::Ok) count = doc["data"].as<JsonArray>().size();
+    }
+    web.send(200, "text/html", String(gw_ok ? "✅ 网关登录+模块加载正常(" : "❌ 连接失败(") + count + " 模块)。<a href=/setup/gw>重试</a> | <a href=/setup/bemfa>下一步:巴法云 →</a>");
+    return;
+  }
+  if (step == "bemfa") {
+    if (web.hasArg("bemfa_uid")) strlcpy(cfg.bemfa_uid, web.arg("bemfa_uid").c_str(), sizeof(cfg.bemfa_uid));
+    config_save(cfg);
+    bemfa::setup(cfg);
+    String j = bemfa_api::all_topics(cfg.bemfa_uid, 3);
+    int count = 0;
+    bool ok = j.indexOf("\"code\":0") >= 0;
+    if (ok) {
+      JsonDocument doc;
+      if (deserializeJson(doc, j) == DeserializationError::Ok) count = doc["data"]["data"].as<JsonArray>().size();
+    }
+    web.send(200, "text/html", String(ok ? "✅ 巴法云 API 正常,MQTT 云现有 " : "❌ 查询失败(uid 无效或网络不通),") + count +
+             " 个主题。<a href=/btopic>主题云管理</a> | <a href=/setup/tuya>下一步:认证配置 →</a>");
+    return;
+  }
+  if (step == "tuya") {
+    if (web.hasArg("tuya_user")) strlcpy(cfg.tuya_user, web.arg("tuya_user").c_str(), sizeof(cfg.tuya_user));
+    if (web.hasArg("tuya_pass")) strlcpy(cfg.tuya_pass, web.arg("tuya_pass").c_str(), sizeof(cfg.tuya_pass));
+    if (web.hasArg("tuya_cid")) strlcpy(cfg.tuya_client_id, web.arg("tuya_cid").c_str(), sizeof(cfg.tuya_client_id));
+    if (web.hasArg("session_key")) strlcpy(cfg.session_key, web.arg("session_key").c_str(), sizeof(cfg.session_key));
+    if (web.hasArg("gw_dev")) strlcpy(cfg.gateway_dev_id, web.arg("gw_dev").c_str(), sizeof(cfg.gateway_dev_id));
+    config_save(cfg);
+    tuya::setup(cfg);
+    bool ok = tuya::reconnect_now();
+    web.send(200, "text/html", String(ok ? "✅ 涂鸦云已连接(会话有效)" : "❌ 连接失败(会话过期或参数错;串口看 CONNACK)") +
+             "。<a href=/setup/tuya>重试</a> | <a href=/setup/verify>下一步:验证 →</a>");
+    return;
+  }
+  web.send(200, "text/html", "未知步骤。<a href=/>返回</a>");
+}
+
+// 高级配置(旧全量表单,向导之外的后门)
+static void handle_advanced() {
+  String html = page_head("高级配置(全量表单,保存后重启)");
+  html += String("<form method=POST action=/save>"
                 "bemfa uid: <input name=bemfa_uid value='" + String(cfg.bemfa_uid) + "'><br>"
                 "涂鸦 user: <input name=tuya_user value='" + String(cfg.tuya_user) + "'><br>"
                 "涂鸦 pass: <input name=tuya_pass value='" + String(cfg.tuya_pass) + "'><br>"
@@ -204,7 +379,7 @@ static void handle_root() {
                 "网关账号: <input name=gw_user value='" + String(cfg.gw_user) + "'><br>"
                 "网关密码: <input name=gw_pass value='" + String(cfg.gw_pass) + "'><br>"
                 "<input type=submit value=保存并重启></form>"
-                "<p><a href=/topics>主题绑定(米家/小爱入口)</a> | <a href=/btopic>巴法云主题云管理</a> | <a href=/scan>灯光扫描绑定</a> | <a href=/devices>设备对照表</a></p></body></html>";
+                "<p><a href=/>返回向导</a></p></body></html>");
   web.send(200, "text/html", html);
 }
 
@@ -296,8 +471,15 @@ void setup() {
   ha::setup(cfg);
   poll_build();
 
-  // Web 配置页
+  // Web 配置页(引导式向导)
   web.on("/", HTTP_GET, handle_root);
+  web.on("/setup/wifi", HTTP_GET, handle_setup_wifi);
+  web.on("/setup/gw", HTTP_GET, handle_setup_gw);
+  web.on("/setup/bemfa", HTTP_GET, handle_setup_bemfa);
+  web.on("/setup/tuya", HTTP_GET, handle_setup_tuya);
+  web.on("/setup/verify", HTTP_GET, handle_setup_verify);
+  web.on("/setup/save", HTTP_POST, handle_setup_save);
+  web.on("/advanced", HTTP_GET, handle_advanced);
   web.on("/save", HTTP_POST, handle_save);
   web.on("/topics", HTTP_GET, []() {
     String html = "<html><head><meta charset=utf-8><title>主题管理</title></head><body>"

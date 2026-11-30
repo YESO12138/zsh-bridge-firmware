@@ -181,6 +181,14 @@ void loop() {
   client.loop();
 }
 
+// 向导用:改凭据后立即重连(清节流),返回连接结果
+bool reconnect_now() {
+  last_reconnect = 0;
+  connected = false;
+  reconnect();
+  return connected;
+}
+
 bool publish_dps(const char *cid, const char *dp, const char *value, uint8_t ctype) {
   if (!connected) return false;
   seq++;
