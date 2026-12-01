@@ -127,7 +127,7 @@ void reconnect() {
   // 数秒到十几秒,web 服务器 starvation → 配置页打不开
   if (WiFi.status() != WL_CONNECTED) return;
   unsigned long now = millis();
-  if (now - last_reconnect < 30000) return;  // 30s 节流:失败重试期间保持 web 响应
+  if (now - last_reconnect < 45000) return;  // 45s 节流:减少阻塞窗口撞车
   last_reconnect = now;
   String in_topic = String("smart/mb/in/") + gw_dev;
   client.setServer(TUYA_MQTT_HOST, TUYA_MQTT_PORT);

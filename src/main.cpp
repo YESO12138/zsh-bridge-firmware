@@ -218,7 +218,7 @@ static void handle_root() {
     "c.className='num '+(o.ok?'done':(o.open?'todo':'lock'));"
     "c.textContent=o.ok?'✓':(o.open?i:'🔒');d.textContent=o.txt;"
     "w.className='step '+(o.ok?'done':(o.open?'todo':'lock'));}"
-    "}).catch(()=>{})}up();setInterval(up,5000);</script>";
+    "}).catch(()=>{})}up();setInterval(up,10000);</script>";
   web.send(200, "text/html", webui_shell("配置向导", body));
 }
 
