@@ -221,12 +221,16 @@ LoginResult login_and_configure(const String &country_code, const String &mobile
   String data2 = h1.substring(0, 32) + r.ecode;
   String h2 = md5_hex(data2);
   r.mqtt_pass = h2.substring(8, 24);
-  r.mqtt_user = "p" + r.ownerId + "_v1_" + APP_KEY + "_" + CH_KEY + "_mb_" + r.accessToken;
+  // 用户名 mb 段 = 登录响应的 sid(实测 sid 即 MQTT 用户名的 ay 段)
+  r.mqtt_user = "p" + r.ownerId + "_v1_" + APP_KEY + "_" + CH_KEY + "_mb_" + r.sid;
 
   // 4) 填充配置并保存
   strlcpy(cfg.tuya_user, r.mqtt_user.c_str(), sizeof(cfg.tuya_user));
   strlcpy(cfg.tuya_pass, r.mqtt_pass.c_str(), sizeof(cfg.tuya_pass));
-  String cid = String(PKG) + "_mb_" + String((uint32_t)esp_random(), HEX) +
+  // clientId 格式必须与 App 一致:PKG_mb_<44位设备ID>_<32位随机>_DEFAULT(否则 broker rc=2 拒绝)
+  const char *DEV_ID = "5c0e6b4752ae6f2e162bde4ed40665b4242acfa5e785";
+  String cid = String(PKG) + "_mb_" + DEV_ID + "_" + String((uint32_t)esp_random(), HEX) +
+               String((uint32_t)esp_random(), HEX) + String((uint32_t)esp_random(), HEX) +
                String((uint32_t)esp_random(), HEX) + "_DEFAULT";
   strlcpy(cfg.tuya_client_id, cid.c_str(), sizeof(cfg.tuya_client_id));
   strlcpy(cfg.zs_mobile, mobile.c_str(), sizeof(cfg.zs_mobile));
