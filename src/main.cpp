@@ -431,12 +431,14 @@ static void handle_setup_save() {
     while (WiFi.status() != WL_CONNECTED && wait < 24) { delay(500); wait++; }
     wifi_ok = WiFi.status() == WL_CONNECTED;
     if (wifi_ok) {
-      // 新 IP 在热点下即可访问(AP_STA 本机接收)——3 秒后自动跳转,向导无缝继续
+      // ⚠️ 不做自动跳转:热点网段可能与运营商路由冲突,新 IP 未必可达
+      // 用户留在热点 192.168.4.1 继续向导(本页所有步骤都在热点可用)
       String new_ip = WiFi.localIP().toString();
       String body = String("<h2>✅ WiFi 连接成功!</h2>"
-                      "<div class=card><p>板子新地址: <b>http://") + new_ip + "</b></p>"
-                      "<p class=small>无需切换 WiFi,3 秒后自动跳转…</p></div>"
-                      "<meta http-equiv=refresh content=3 url='http://" + new_ip + "/'>";
+                      "<div class=card><p>板子已连上 <b>") + ssid + "</b></p>"
+                      "<p>局域网地址: <b>http://" + new_ip + "</b> <span class=small>(回家后用这个访问)</span></p>"
+                      "<p class=small>⚠️ 继续配置请<b>留在本页(热点 192.168.4.1)</b>,向导后续步骤都在热点可用。</p>"
+                      "<p><a href=/>继续向导(第2步 →) </a></p></div>");
       web.send(200, "text/html", webui_shell("WiFi 连接成功", body));
       delay(5000);  // 让响应送达手机
       WiFi.softAPdisconnect(true);
@@ -575,7 +577,11 @@ void setup_wifi() {
     Serial.println("[wifi] AP 模式:连接热点 ZSH-Bridge,浏览器开 192.168.4.1 配置");
   } else {
     ap_mode = false;
-    Serial.printf("[wifi] %s OK\n", WiFi.localIP().toString().c_str());
+    // 管理热点常驻(AP_STA):部分热点网段与运营商路由冲突,本地 HTTP 不可靠——
+    // 热点 192.168.4.1 = 始终可达的配置通道
+    WiFi.mode(WIFI_AP_STA);
+    WiFi.softAP("ZSH-Bridge", "zsh12345");
+    Serial.printf("[wifi] %s OK;管理热点常驻 192.168.4.1\n", WiFi.localIP().toString().c_str());
   }
   configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org");
 }
