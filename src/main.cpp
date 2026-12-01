@@ -423,14 +423,13 @@ static void handle_setup_save() {
     while (WiFi.status() != WL_CONNECTED && wait < 24) { delay(500); wait++; }
     wifi_ok = WiFi.status() == WL_CONNECTED;
     if (wifi_ok) {
-      // 先发响应(热点仍开着,手机能收到),再延迟关热点
-      web.send(200, "text/html", webui_shell("WiFi 连接成功",
-               String("<h2>✅ WiFi 连接成功!</h2>"
-                      "<div class=card><p>板子新地址: </p>"
-                      "<p><a href='http://zshbridge.local'><b>http://zshbridge.local</b></a>(推荐,固定域名)</p>"
-                      "<p class=small>或 IP: <a href='http://") + WiFi.localIP().toString() + "'>http://" +
-               WiFi.localIP().toString() + "</a></p>"
-               "<p class=small>请把手机切回家 WiFi 后用上面地址继续配置向导;热点约 5 秒后关闭。</p></div>"));
+      // 新 IP 在热点下即可访问(AP_STA 本机接收)——3 秒后自动跳转,向导无缝继续
+      String new_ip = WiFi.localIP().toString();
+      String body = String("<h2>✅ WiFi 连接成功!</h2>"
+                      "<div class=card><p>板子新地址: <b>http://") + new_ip + "</b></p>"
+                      "<p class=small>无需切换 WiFi,3 秒后自动跳转…</p></div>"
+                      "<meta http-equiv=refresh content=3 url='http://" + new_ip + "/'>";
+      web.send(200, "text/html", webui_shell("WiFi 连接成功", body));
       delay(5000);  // 让响应送达手机
       WiFi.softAPdisconnect(true);
       ap_mode = false;
