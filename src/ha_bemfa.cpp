@@ -86,7 +86,7 @@ static void on_connect(char *, byte *, unsigned int) {
 void reconnect() {
   if (WiFi.status() != WL_CONNECTED) return;  // AP 模式/掉线时跳过
   unsigned long now = millis();
-  if (now - last_reconnect < 5000) return;
+  if (now - last_reconnect < 15000) return;  // 15s 节流
   last_reconnect = now;
   client.setServer("mqtt.bemfa.com", 9501);
   if (client.connect(uid, uid, "")) {

@@ -299,9 +299,17 @@ static void handle_setup_wifi() {
 // 步骤 2:中枢网关
 static bool wizard_locked(int no, bool ok, const char *msg) {
   if (ok) return false;
+  int next = no + 1;
+  String next_url = "/setup/gw";
+  String next_name = "网关";
+  if (no == 2) { next_url = "/setup/bemfa"; next_name = "巴法云"; }
+  else if (no == 3) { next_url = "/setup/tuya"; next_name = "认证配置"; }
+  else if (no == 4) { next_url = "/setup/verify"; next_name = "验证"; }
   web.send(200, "text/html", webui_shell("步骤未解锁",
     String("<h2>🔒 第") + no + "步未解锁</h2><p class=dim>" + msg +
-    "</p><p><a href=/>← 返回向导总览</a></p>"));
+    "</p><div class=card>"
+    "<p><a href=" + next_url + ">⏭ 跳过此步,直接配置" + next_name + " →</a>(条件具备后可回来补做)</p>"
+    "<p><a href=/>← 返回向导总览</a></p></div>"));
   return true;
 }
 

@@ -127,11 +127,12 @@ void reconnect() {
   // 数秒到十几秒,web 服务器 starvation → 配置页打不开
   if (WiFi.status() != WL_CONNECTED) return;
   unsigned long now = millis();
-  if (now - last_reconnect < 5000) return;
+  if (now - last_reconnect < 30000) return;  // 30s 节流:失败重试期间保持 web 响应
   last_reconnect = now;
   String in_topic = String("smart/mb/in/") + gw_dev;
   client.setServer(TUYA_MQTT_HOST, TUYA_MQTT_PORT);
   Serial.printf("[tuya] TLS connect to %s:%d...\n", TUYA_MQTT_HOST, TUYA_MQTT_PORT);
+  secure.setTimeout(6000);  // TLS 握手限时,防长阻塞
   int tcp_ok = secure.connect(TUYA_MQTT_HOST, TUYA_MQTT_PORT);
   Serial.printf("[tuya] TCP/TLS result=%d\n", tcp_ok);
   if (tcp_ok == 1) {
