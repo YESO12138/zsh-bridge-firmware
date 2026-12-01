@@ -5,6 +5,7 @@
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
 #include <time.h>
+#include <map>
 #include <Preferences.h>
 #include "config.h"
 #include "config_store.h"
@@ -241,15 +242,55 @@ static void handle_api_status() {
   web.send(200, "application/json", out);
 }
 
-// 步骤 1:WiFi
+// 步骤 1:WiFi(支持自动扫描,下拉选择)
 static void handle_setup_wifi() {
   String cur = wifi_ok ? String("✅ 已连接 ") + WiFi.localIP().toString()
                        : String("❌ 未连接(若首次配置,本页在热点 192.168.4.1 下)");
   String html = page_head("第1步 连接 WiFi");
-  html += String("<p>当前: ") + cur + "</p>"
-          "<form method=POST action=/setup/save>"
+  html += String("<p>当前: ") + cur + "</p>";
+
+  bool do_scan = web.hasArg("scan");
+  if (do_scan) {
+    // 阻塞扫描(约 2-4 秒,浏览器会等待)
+    int n = WiFi.scanNetworks();
+    std::map<String, int> best;  // ssid → 最强 rssi
+    std::map<String, bool> locked;
+    for (int i = 0; i < n; i++) {
+      String ssid = WiFi.SSID(i);
+      if (!ssid.length()) continue;  // 跳过隐藏网络
+      int rssi = WiFi.RSSI(i);
+      auto it = best.find(ssid);
+      if (it == best.end() || rssi > it->second) {
+        best[ssid] = rssi;
+        locked[ssid] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+      }
+    }
+    // 按信号强度排序
+    std::vector<std::pair<int, String>> sorted;
+    for (auto &kv : best) sorted.push_back({kv.second, kv.first});
+    std::sort(sorted.begin(), sorted.end(),
+              [](const auto &a, const auto &b) { return a.first > b.first; });
+    int found = (int)sorted.size();
+
+    html += String("<p>扫描到 <b>") + found + "</b> 个网络(按信号排序):</p>"
+            "<form method=POST action=/setup/save>"
+            "<input type=hidden name=step value=wifi>"
+            "WiFi 名称: <select name=wifi_ssid>";
+    for (auto &s : sorted) {
+      String label = s.second + " (" + String(s.first) + "dBm" +
+                     (locked[s.second] ? " 🔒" : " 开放") + ")";
+      html += "<option value='" + s.second + "'>" + label + "</option>";
+    }
+    html += "</select><br>WiFi 密码: <input name=wifi_pass type=password><br>"
+            "<input type=submit value=连接所选 WiFi></form>"
+            "<p class=small>隐藏网络或扫描不到?手动填写: </p>";
+  } else {
+    html += "<div class=card><a href=/setup/wifi?scan=1><b>📡 扫描附近 WiFi</b></a>(约 3 秒)</div>";
+  }
+
+  html += "<form method=POST action=/setup/save>"
           "<input type=hidden name=step value=wifi>"
-          "WiFi 名称: <input name=wifi_ssid><br>"
+          "WiFi 名称(手动): <input name=wifi_ssid><br>"
           "WiFi 密码: <input name=wifi_pass type=password><br>"
           "<input type=submit value=连接></form>";
   web.send(200, "text/html", webui_shell("第1步 连接 WiFi", html));
