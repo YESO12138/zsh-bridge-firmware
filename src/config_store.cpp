@@ -17,6 +17,8 @@ void config_load(BridgeConfig &cfg) {
   if (prefs.isKey("gw_host"))     strlcpy(cfg.gw_host,        prefs.getString("gw_host").c_str(),        sizeof(cfg.gw_host));
   if (prefs.isKey("gw_user"))     strlcpy(cfg.gw_user,        prefs.getString("gw_user").c_str(),        sizeof(cfg.gw_user));
   if (prefs.isKey("gw_pass"))     strlcpy(cfg.gw_pass,        prefs.getString("gw_pass").c_str(),        sizeof(cfg.gw_pass));
+  if (prefs.isKey("zs_mobile"))   strlcpy(cfg.zs_mobile,      prefs.getString("zs_mobile").c_str(),      sizeof(cfg.zs_mobile));
+  if (prefs.isKey("zs_pass"))     strlcpy(cfg.zs_pass,        prefs.getString("zs_pass").c_str(),        sizeof(cfg.zs_pass));
   prefs.end();
 }
 
@@ -33,5 +35,7 @@ void config_save(const BridgeConfig &cfg) {
   prefs.putString("gw_host", cfg.gw_host);
   prefs.putString("gw_user", cfg.gw_user);
   prefs.putString("gw_pass", cfg.gw_pass);
+  prefs.putString("zs_mobile", cfg.zs_mobile);
+  prefs.putString("zs_pass", cfg.zs_pass);
   prefs.end();
 }

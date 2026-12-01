@@ -12,6 +12,7 @@
 #include "gateway.h"
 #include "bemfa_api.h"
 #include "webui.h"
+#include "zs_login.h"
 
 // 全局网关实例(main 持有,指针传给桥)
 static GatewaySide gw("", "", "");
@@ -296,7 +297,14 @@ static void handle_setup_tuya() {
   if (wizard_locked(4, strlen(cfg.bemfa_uid) > 0, "先完成第 3 步:巴法云")) return;
   String html = page_head("第4步 认证配置(涂鸦会话,灯光/窗帘通路)");
   html += String("<p>当前: ") + (tuya::connected ? String("✅ 已连接") : String("⬜ 未连接")) +
-           "(凭据来自智好生活 App 会话,抓包获取;灯光/窗帘面板回路走这条通路)</p>"
+           "(凭据来自智好生活 App 会话;灯光/窗帘面板回路走这条通路)</p>"
+           "<div class=card><h3>方式 A:智好生活账号自动获取(推荐)</h3>"
+           "<p class=small>输入 App 登录账号密码,设备自动完成登录并提取全部会话凭据。</p>"
+           "<form method=POST action=/setup/zs/login>"
+           "手机号: <input name=zs_mobile value='" + String(cfg.zs_mobile) + "'><br>"
+           "密码: <input name=zs_pass type=password><br>"
+           "<input type=submit value=自动登录并提取凭据></form></div>"
+           "<div class=card><h3>方式 B:手动填写</h3>"
            "<form method=POST action=/setup/save>"
            "<input type=hidden name=step value=tuya>"
            "涂鸦 user: <input name=tuya_user size=60 value='" + String(cfg.tuya_user) + "'><br>"
@@ -304,8 +312,35 @@ static void handle_setup_tuya() {
            "涂鸦 clientId: <input name=tuya_cid size=60 value='" + String(cfg.tuya_client_id) + "'><br>"
            "会话 localKey(16位): <input name=session_key value='" + String(cfg.session_key) + "'><br>"
            "网关 devId(HC5): <input name=gw_dev size=26 value='" + String(cfg.gateway_dev_id) + "'><br>"
-           "<input type=submit value=保存并测试></form>";
+           "<input type=submit value=保存并测试></form></div>";
   web.send(200, "text/html", webui_shell("第4步 认证配置", html));
+}
+
+// 智好生活账号登录(自动提取涂鸦凭据)
+static void handle_zs_login() {
+  String mobile = web.arg("zs_mobile");
+  String pass = web.arg("zs_pass");
+  if (!mobile.length() || !pass.length()) {
+    web.send(200, "text/html", webui_shell("智好生活登录", "<h2>智好生活登录</h2><p>手机号/密码不能为空。</p><p><a href=/setup/tuya>返回</a></p>"));
+    return;
+  }
+  BridgeConfig cfg_local = cfg;
+  zslogin::LoginResult r = zslogin::login_and_configure("86", mobile, pass, cfg_local);
+  if (r.ok) {
+    cfg = cfg_local;
+    tuya::setup(cfg);
+    tuya::reconnect_now();
+  }
+  String body = String("<h2>智好生活登录</h2><p>") + (r.ok ? "✅ " : "❌ ") + r.msg + "</p>";
+  if (r.ok) {
+    body += String("<div class=card>"
+                   "<p>涂鸦 user: <code>") + r.mqtt_user.substring(0, 40) + "...</code></p>"
+                   "<p>涂鸦 pass: <code>" + r.mqtt_pass + "</code></p>"
+                   "<p>ecode: <code>" + r.ecode + "</code></p>"
+                   "<p class=small>凭据已保存;涂鸦连接状态见向导总览。</p></div>";
+  }
+  body += "<p><a href=/setup/tuya>返回认证配置</a> | <a href=/>向导总览</a> | <a href=/setup/verify>验证 →</a></p>";
+  web.send(200, "text/html", webui_shell("智好生活登录", body));
 }
 
 // 步骤 5:验证
@@ -517,6 +552,7 @@ void setup() {
   web.on("/setup/tuya", HTTP_GET, handle_setup_tuya);
   web.on("/setup/verify", HTTP_GET, handle_setup_verify);
   web.on("/setup/save", HTTP_POST, handle_setup_save);
+  web.on("/setup/zs/login", HTTP_POST, handle_zs_login);
   web.on("/advanced", HTTP_GET, handle_advanced);
   web.on("/api/status", HTTP_GET, handle_api_status);
   web.on("/save", HTTP_POST, handle_save);

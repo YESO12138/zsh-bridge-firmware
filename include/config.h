@@ -107,6 +107,9 @@ struct BridgeConfig {
   char tuya_client_id[128];
   char session_key[48];      // localKey(16B ascii)
   char gateway_dev_id[32];   // HC5 devId
+  // 智好生活账号(自动登录续期用)
+  char zs_mobile[24];
+  char zs_pass[64];
   // HA broker
   char ha_host[96];
   uint16_t ha_port;
@@ -126,6 +129,8 @@ static const BridgeConfig DEFAULT_CONFIG = {
     "",                                      // tuya_client_id
     "",                                      // session_key
     "",                                      // gateway_dev_id(配置页填写)
+    "",                                      // zs_mobile(智好生活登录)
+    "",                                      // zs_pass(智好生活登录)
     "",                                      // ha_host(配置页填写)
     1883,                                    // ha_port
     "192.168.1.200",                         // gw_host(示例)
