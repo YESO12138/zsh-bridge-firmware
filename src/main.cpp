@@ -438,11 +438,8 @@ static void handle_setup_save() {
                       "<div class=card><p>板子已连上 <b>") + ssid + "</b></p>"
                       "<p>局域网地址: <b>http://" + new_ip + "</b> <span class=small>(回家后用这个访问)</span></p>"
                       "<p class=small>⚠️ 继续配置请<b>留在本页(热点 192.168.4.1)</b>,向导后续步骤都在热点可用。</p>"
-                      "<p><a href=/>继续向导: 第2步 网关</a></p></div>");
+                      "<p><a href=/>继续向导 第2步 网关</a></p></div>";
       web.send(200, "text/html", webui_shell("WiFi 连接成功", body));
-      delay(5000);  // 让响应送达手机
-      WiFi.softAPdisconnect(true);
-      ap_mode = false;
       WiFi.mode(WIFI_STA);
       Serial.printf("[wifi] 切换完成,新地址 %s = http://zshbridge.local\n", WiFi.localIP().toString().c_str());
     } else {
