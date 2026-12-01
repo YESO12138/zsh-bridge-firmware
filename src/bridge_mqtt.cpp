@@ -122,12 +122,17 @@ static void on_message(char *topic, byte *payload, unsigned int length) {
   }
 }
 
+static uint8_t fail_streak = 0;  // 连续失败次数(指数退避)
+
 void reconnect() {
   // ⚠️ 无 STA 网络(AP 配网模式/掉线)时直接跳过:TLS 连接尝试会阻塞 loop
   // 数秒到十几秒,web 服务器 starvation → 配置页打不开
   if (WiFi.status() != WL_CONNECTED) return;
   unsigned long now = millis();
-  if (now - last_reconnect < 45000) return;  // 45s 节流:减少阻塞窗口撞车
+  // 指数退避:45s × 2^min(fail_streak,3),上限 300s;成功后清零
+  unsigned long throttle = 45000UL << min(fail_streak, (uint8_t)3);
+  if (throttle > 300000UL) throttle = 300000UL;
+  if (now - last_reconnect < throttle) return;
   last_reconnect = now;
   String in_topic = String("smart/mb/in/") + gw_dev;
   client.setServer(TUYA_MQTT_HOST, TUYA_MQTT_PORT);
@@ -172,12 +177,14 @@ void reconnect() {
   delay(100);
   if (client.connect(cid_client, user, pass)) {
     connected = true;
+    fail_streak = 0;
     client.setCallback(on_message);
     client.subscribe(in_topic.c_str(), 1);
     client.subscribe((String("smart/mb/out/") + gw_dev).c_str(), 1);  // 旁听云端命令(学习设备原生 dps 格式)
     Serial.println("[tuya] connected");
   } else {
-    Serial.printf("[tuya] connect fail state=%d\n", client.state());
+    fail_streak++;
+    Serial.printf("[tuya] connect fail state=%d streak=%d\n", client.state(), fail_streak);
   }
 }
 
