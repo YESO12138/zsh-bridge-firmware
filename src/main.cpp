@@ -410,10 +410,7 @@ static void handle_setup_save() {
       wp.putString("pass", web.arg("wifi_pass"));
       wp.end();
     }
-    web.send(200, "text/html", webui_shell("WiFi", String("已保存 WiFi。") +
-             (ap_mode ? "板子正在切换网络,本热点会断开;连上同一 WiFi 后用新 IP 访问向导。" :
-                        "正在重连…稍后回向导总览看结果。")));
-    delay(1500);
+    // AP_STA 双模式:连接新 WiFi 的同时保持热点,响应页能直接报告结果
     WiFi.mode(WIFI_AP_STA);
     WiFi.disconnect();
     Preferences wp;
@@ -425,7 +422,26 @@ static void handle_setup_save() {
     int wait = 0;
     while (WiFi.status() != WL_CONNECTED && wait < 24) { delay(500); wait++; }
     wifi_ok = WiFi.status() == WL_CONNECTED;
-    if (wifi_ok && ap_mode) { WiFi.softAPdisconnect(true); ap_mode = false; WiFi.mode(WIFI_STA); }
+    if (wifi_ok) {
+      // 先发响应(热点仍开着,手机能收到),再延迟关热点
+      web.send(200, "text/html", webui_shell("WiFi 连接成功",
+               String("<h2>✅ WiFi 连接成功!</h2>"
+                      "<div class=card><p>板子新地址: </p>"
+                      "<p><a href='http://zshbridge.local'><b>http://zshbridge.local</b></a>(推荐,固定域名)</p>"
+                      "<p class=small>或 IP: <a href='http://") + WiFi.localIP().toString() + "'>http://" +
+               WiFi.localIP().toString() + "</a></p>"
+               "<p class=small>请把手机切回家 WiFi 后用上面地址继续配置向导;热点约 5 秒后关闭。</p></div>"));
+      delay(5000);  // 让响应送达手机
+      WiFi.softAPdisconnect(true);
+      ap_mode = false;
+      WiFi.mode(WIFI_STA);
+      Serial.printf("[wifi] 切换完成,新地址 %s = http://zshbridge.local\n", WiFi.localIP().toString().c_str());
+    } else {
+      web.send(200, "text/html", webui_shell("WiFi 连接失败",
+               String("<h2>❌ WiFi 连接失败</h2><p>密码错误或信号不足,仍处于热点模式。</p>"
+                      "<p><a href=/setup/wifi?scan=1>← 重新扫描选择</a> | <a href=/>向导总览</a></p>")));
+      WiFi.mode(WIFI_AP);
+    }
     return;
   }
   if (step == "gw") {
@@ -562,6 +578,12 @@ void setup() {
   delay(200);
   config_load(cfg);
   setup_wifi();
+
+  // mDNS:固定域名 http://zshbridge.local(换 WiFi 后地址不再未知)
+  if (MDNS.begin("zshbridge")) {
+    MDNS.addService("http", "tcp", 80);
+    Serial.println("[mdns] http://zshbridge.local 就绪");
+  }
 
   // OTA
   ArduinoOTA.setHostname("zsh-bridge");
