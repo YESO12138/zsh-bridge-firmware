@@ -137,8 +137,8 @@ void reconnect() {
   String in_topic = String("smart/mb/in/") + gw_dev;
   client.setServer(TUYA_MQTT_HOST, TUYA_MQTT_PORT);
   Serial.printf("[tuya] TLS connect to %s:%d...\n", TUYA_MQTT_HOST, TUYA_MQTT_PORT);
-  secure.setTimeout(6000);  // TLS 握手限时,防长阻塞
-  int tcp_ok = secure.connect(TUYA_MQTT_HOST, TUYA_MQTT_PORT);
+  secure.setTimeout(6000);   // TLS 握手读限时
+  int tcp_ok = secure.connect(TUYA_MQTT_HOST, TUYA_MQTT_PORT, 3000);  // TCP 连接限时 3s,总阻塞 ≤5s
   Serial.printf("[tuya] TCP/TLS result=%d\n", tcp_ok);
   if (tcp_ok == 1) {
     // 手工 MQTT CONNECT,看服务器原始响应

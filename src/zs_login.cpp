@@ -156,6 +156,15 @@ static String api_post(const String &a_method, std::vector<std::pair<String, Str
   return resp_raw;
 }
 
+// 兼容两种错误格式:{errorMsg,errorCode} 与 Tuya 标准 {code,msg}
+static String err_msg(JsonDocument &doc, String &raw) {
+  String m = doc["errorMsg"] | "";
+  if (!m.length()) m = doc["msg"] | "";
+  String c = doc["errorCode"] | (doc["code"] | "");
+  String code_s = c.length() ? ("[" + c + "] ") : String("");
+  return code_s + m + (m.length() ? "" : ("原始响应: " + raw.substring(0, 160)));
+}
+
 LoginResult login_and_configure(const String &country_code, const String &mobile,
                                 const String &password, BridgeConfig &cfg) {
   LoginResult r;
@@ -181,8 +190,9 @@ LoginResult login_and_configure(const String &country_code, const String &mobile
   Serial.printf("[zs] 预检: success=%d err=%s token=%s\n",
                 (int)(d1["success"] | 0),
                 (const char *)(d1["errorMsg"] | ""), token.c_str());
-  if (!(d1["success"] | false)) {
-    r.msg = "预检被拒: " + String(d1["errorMsg"] | "?") + " (" + String(d1["errorCode"] | "?") + ")";
+    bool ok1 = (d1["success"] | false) || ((d1["code"] | 0) == 200);
+  if (!ok1) {
+    r.msg = "预检被拒: " + err_msg(d1, resp1);
     return r;
   }
 
@@ -204,8 +214,9 @@ LoginResult login_and_configure(const String &country_code, const String &mobile
     r.msg = "登录响应解析失败";
     return r;
   }
-  if (!(d2["success"] | false)) {
-    r.msg = "登录被拒: " + String(d2["errorMsg"] | "?") + " (" + String(d2["errorCode"] | "?") + ")";
+    bool ok2 = (d2["success"] | false) || ((d2["code"] | 0) == 200);
+  if (!ok2) {
+    r.msg = "登录被拒: " + err_msg(d2, resp2);
     return r;
   }
   JsonObject user = d2["data"].as<JsonObject>();
