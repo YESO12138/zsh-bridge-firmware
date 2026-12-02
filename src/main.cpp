@@ -440,6 +440,9 @@ static void handle_setup_save() {
                       "<p class=small>⚠️ 继续配置请<b>留在本页(热点 192.168.4.1)</b>,向导后续步骤都在热点可用。</p>"
                       "<p><a href=/>继续向导 第2步 网关</a></p></div>";
       web.send(200, "text/html", webui_shell("WiFi 连接成功", body));
+      delay(3000);  // 响应送达手机
+      WiFi.softAPdisconnect(true);
+      WiFi.mode(WIFI_STA);
       WiFi.mode(WIFI_STA);
       Serial.printf("[wifi] 切换完成,新地址 %s = http://zshbridge.local\n", WiFi.localIP().toString().c_str());
     } else {
@@ -574,11 +577,8 @@ void setup_wifi() {
     Serial.println("[wifi] AP 模式:连接热点 ZSH-Bridge,浏览器开 192.168.4.1 配置");
   } else {
     ap_mode = false;
-    // 管理热点常驻(AP_STA):部分热点网段与运营商路由冲突,本地 HTTP 不可靠——
-    // 热点 192.168.4.1 = 始终可达的配置通道
-    WiFi.mode(WIFI_AP_STA);
-    WiFi.softAP("ZSH-Bridge", "zsh12345");
-    Serial.printf("[wifi] %s OK;管理热点常驻 192.168.4.1\n", WiFi.localIP().toString().c_str());
+    WiFi.mode(WIFI_STA);
+    Serial.printf("[wifi] %s OK\n", WiFi.localIP().toString().c_str());
   }
   configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org");
 }

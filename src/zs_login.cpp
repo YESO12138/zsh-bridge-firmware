@@ -190,6 +190,7 @@ LoginResult login_and_configure(const String &country_code, const String &mobile
   Serial.printf("[zs] 预检: success=%d err=%s token=%s\n",
                 (int)(d1["success"] | 0),
                 (const char *)(d1["errorMsg"] | ""), token.c_str());
+  Serial.printf("[zs] 预检原始响应(%d B): %s\n", resp1.length(), resp1.c_str());
     bool ok1 = (d1["success"] | false) || ((d1["code"] | 0) == 200);
   if (!ok1) {
     r.msg = "预检被拒: " + err_msg(d1, resp1);
