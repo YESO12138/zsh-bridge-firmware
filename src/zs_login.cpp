@@ -4,13 +4,22 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <mbedtls/md.h>
+#include <mbedtls/gcm.h>
 #include <mbedtls/base64.h>
 #include <esp_random.h>
 #include <algorithm>
 #include "config_store.h"
 
 // ============================================================
-// 智好生活云端登录链(native 算法还原:sign=HMAC-SHA256,密码=MD5 链)
+// 智好生活云端登录链(6.0.0 完整加密协议,2026-12-02 全链破解):
+//   encKey    = HMAC-SHA256(key=requestId, msg=KEY183).hex[:16]  (ASCII 串即 AES key)
+//   postData  = base64(nonce12 + AES-128-GCM(明文JSON) + tag16), AAD 无
+//   sign      = HMAC-SHA256(KEY183, 白名单参数"||"连接)
+//               其中 postData → swap32(md5hex(postData))
+//               swap32(s)=s[8:16]+s[0:8]+s[24:32]+s[16:24]
+//   步骤1 mobile.token.get (v=1.0)  → token
+//   步骤2 mobile.passwd.login (v=3.0, ifencrypt=0, passwd=md5hex)
+//   响应外层 {"t","sign","result"} → GCM 解密 → {"success","result":{sid,ecode,uid,...}}
 // ============================================================
 namespace zslogin {
 
@@ -23,8 +32,9 @@ static const char *SIG_MD5 =
     "05:1A:22:AA:2E:EB:2B:EB";
 static const char *INSTALL_TOKEN = "vfawes8cnxqprmsrcst9etsmhjjhq83s";
 static const char *API_HOST = "https://a1-cn.aideepsmart.com/api.json";
+static const char *COUNTRY = "86";
 static const char *WL[] = {"a", "v", "lat", "lon", "lang", "deviceId", "appVersion",
-                           "ttid", "h5", "h5Token", "os", "clientId", "post", "time",
+                           "ttid", "h5", "h5Token", "os", "clientId", "postData", "time",
                            "requestId", "et", "n4h5", "sid", "chKey", "sp"};
 
 static String key183() {
@@ -60,15 +70,80 @@ static String md5_hex(const String &text) {
   return hex;
 }
 
-// 登录 passwd 变换:md5 → base64(反编译实锤,无 swap)
-static String md5_b64(const String &text) {
-  uint8_t d[16];
-  size_t olen = 0;
-  const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_MD5);
-  mbedtls_md(info, (const uint8_t *)text.c_str(), text.length(), d);
-  unsigned char b64[32];
-  mbedtls_base64_encode(b64, sizeof(b64), &olen, d, 16);
+// sign 白名单里的 postData 替换值:s[8:16]+s[0:8]+s[24:32]+s[16:24]
+static String swap32(const String &hex32) {
+  if (hex32.length() < 32) return hex32;
+  return hex32.substring(8, 16) + hex32.substring(0, 8) +
+         hex32.substring(24, 32) + hex32.substring(16, 24);
+}
+
+// encKey = HMAC-SHA256(requestId, KEY183) 的 hex 前 16 个 ASCII 字符
+static String enc_key(const String &request_id, const String &ecode) {
+  String msg = key183();
+  if (ecode.length()) msg += "_" + ecode;
+  return hmac_sha256_hex(request_id, msg).substring(0, 16);
+}
+
+// AES-128-GCM 加密 → base64(nonce12 + ct + tag16)
+static String gcm_encrypt_b64(const String &key16, const String &plain) {
+  uint8_t nonce[12];
+  for (int i = 0; i < 12; i++) nonce[i] = (uint8_t)esp_random();
+  size_t in_len = plain.length();
+  size_t out_len = 12 + in_len + 16;
+  uint8_t *out = (uint8_t *)malloc(out_len);
+  if (!out) return "";
+  memcpy(out, nonce, 12);
+  mbedtls_gcm_context ctx;
+  mbedtls_gcm_init(&ctx);
+  int r = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES,
+                             (const uint8_t *)key16.c_str(), 128);
+  if (r == 0) {
+    r = mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_ENCRYPT, in_len,
+                                  nonce, 12, nullptr, 0,
+                                  (const uint8_t *)plain.c_str(), out + 12,
+                                  16, out + 12 + in_len);
+  }
+  mbedtls_gcm_free(&ctx);
+  if (r != 0) {
+    free(out);
+    return "";
+  }
+  unsigned char b64[1024];
+  size_t b64_len = 0;
+  r = mbedtls_base64_encode(b64, sizeof(b64), &b64_len, out, out_len);
+  free(out);
+  if (r != 0) return "";
   return String((const char *)b64);
+}
+
+// base64(nonce+ct+tag) → 明文 JSON 串;失败返回空
+static String gcm_decrypt_b64(const String &key16, const String &b64) {
+  unsigned char raw[4096];
+  size_t raw_len = 0;
+  if (mbedtls_base64_decode(raw, sizeof(raw), &raw_len,
+                            (const unsigned char *)b64.c_str(), b64.length()) != 0)
+    return "";
+  if (raw_len < 28) return "";
+  size_t ct_len = raw_len - 28;
+  uint8_t *pt = (uint8_t *)malloc(ct_len + 1);
+  if (!pt) return "";
+  mbedtls_gcm_context ctx;
+  mbedtls_gcm_init(&ctx);
+  int r = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES,
+                             (const uint8_t *)key16.c_str(), 128);
+  String out;
+  if (r == 0) {
+    r = mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_DECRYPT, ct_len,
+                                  raw, 12, nullptr, 0,
+                                  raw + 12, pt, 16, raw + 12 + ct_len);
+    if (r == 0) {
+      pt[ct_len] = 0;
+      out = String((const char *)pt);
+    }
+  }
+  mbedtls_gcm_free(&ctx);
+  free(pt);
+  return out;
 }
 
 static String url_encode(const String &s) {
@@ -90,11 +165,16 @@ static String url_encode(const String &s) {
 }
 
 String sign_params(const std::vector<std::pair<String, String>> &params) {
+  String post_b64;
+  for (const auto &p : params)
+    if (p.first == "postData") post_b64 = p.second;
   std::vector<std::pair<String, String>> sel;
   for (const auto &p : params) {
+    String v = p.second;
+    if (p.first == "postData" && v.length()) v = swap32(md5_hex(v));
     for (const char *w : WL) {
-      if (p.first == w && p.second.length()) {
-        sel.push_back(p);
+      if (p.first == w && v.length()) {
+        sel.push_back({p.first, v});
         break;
       }
     }
@@ -109,30 +189,32 @@ String sign_params(const std::vector<std::pair<String, String>> &params) {
   return hmac_sha256_hex(key183(), msg);
 }
 
-static String api_post(const String &a_method, std::vector<std::pair<String, String>> params,
-                       const String &sid, String &resp_raw) {
-  params.push_back({"a", a_method});
-  params.push_back({"appVersion", "6.0.0"});
-  params.push_back({"appRnVersion", "5.92"});
-  params.push_back({"channel", "sdk"});
-  params.push_back({"deviceId", "5c0e6b4752ae6f2e162bde4ed40665b4242acfa5e785"});
-  params.push_back({"platform", "Pixel 9 Pro"});
-  params.push_back({"requestId", String((uint32_t)esp_random(), HEX) + String((uint32_t)esp_random(), HEX)});
-  params.push_back({"chKey", CH_KEY});
-  params.push_back({"lang", "zh_Hans_CN"});
-  params.push_back({"clientId", APP_KEY});
-  params.push_back({"osSystem", "16"});
-  params.push_back({"os", "Android"});
-  params.push_back({"timeZoneId", "Asia/Shanghai"});
-  params.push_back({"ttid", "android"});
-  params.push_back({"cp", "gzip"});
-  params.push_back({"et", "3"});
-  params.push_back({"v", "1.0"});
-  params.push_back({"deviceCoreVersion", "6.2.0"});
-  params.push_back({"sdkVersion", "6.2.0"});
-  params.push_back({"bizBaseVersion", "6.0.0"});
-  params.push_back({"time", String((uint32_t)time(nullptr))});
-  if (sid.length()) params.push_back({"sid", sid});
+// 发一个 api.json 请求;post_json 非空时加密为 postData;返回原始响应
+static String api_post(const String &a_method, const String &v,
+                       const String &post_json, String &resp_raw, String &reqid_out) {
+  String reqid = String((uint32_t)esp_random(), HEX) + "-" +
+                 String((uint32_t)esp_random(), HEX) + "-" +
+                 String((uint32_t)esp_random(), HEX) + "-" +
+                 String((uint32_t)esp_random(), HEX) + "-" +
+                 String((uint32_t)esp_random(), HEX);
+  std::vector<std::pair<String, String>> params = {
+      {"a", a_method}, {"v", v}, {"et", "3"}, {"cp", "gzip"},
+      {"appVersion", "6.0.0"}, {"appRnVersion", "5.92"}, {"channel", "sdk"},
+      {"deviceId", "5c0e6b4752ae6f2e162bde4ed40665b4242acfa5e785"},
+      {"chKey", CH_KEY}, {"osSystem", "16"}, {"ttid", "android"},
+      {"sdkVersion", "6.2.0"}, {"platform", "Pixel 9 Pro"}, {"requestId", reqid},
+      {"lang", "zh_Hans_CN"}, {"clientId", APP_KEY}, {"os", "Android"},
+      {"timeZoneId", "Asia/Shanghai"}, {"bizBaseVersion", "6.0.0"},
+      {"deviceCoreVersion", "6.2.0"}, {"time", String((uint32_t)time(nullptr))}};
+  reqid_out = reqid;
+  if (post_json.length()) {
+    String enc = gcm_encrypt_b64(enc_key(reqid, ""), post_json);
+    if (!enc.length()) {
+      Serial.println("[zs] postData 加密失败");
+      return "";
+    }
+    params.push_back({"postData", enc});
+  }
   params.push_back({"sign", sign_params(params)});
 
   String body;
@@ -156,90 +238,103 @@ static String api_post(const String &a_method, std::vector<std::pair<String, Str
   return resp_raw;
 }
 
-// 兼容两种错误格式:{errorMsg,errorCode} 与 Tuya 标准 {code,msg}
-static String err_msg(JsonDocument &doc, String &raw) {
+// 外层 {"t","sign","result"} → GCM 解密 → 内层信封 JSON;失败返回空
+static String decrypt_response(const String &request_id, const String &raw) {
+  JsonDocument doc;
+  if (deserializeJson(doc, raw) != DeserializationError::Ok) return "";
+  const char *result = doc["result"] | "";
+  if (!result[0]) return "";  // 明文响应(无 result)由调用方直接解析
+  return gcm_decrypt_b64(enc_key(request_id, ""), String(result));
+}
+
+// 兼容内层信封 {errorMsg,errorCode} 与 {code,msg}
+static String err_msg(JsonDocument &doc) {
   String m = doc["errorMsg"] | "";
   if (!m.length()) m = doc["msg"] | "";
   String c = doc["errorCode"] | (doc["code"] | "");
   String code_s = c.length() ? ("[" + c + "] ") : String("");
-  return code_s + m + (m.length() ? "" : ("原始响应: " + raw.substring(0, 160)));
+  return code_s + m;
 }
 
 LoginResult login_and_configure(const String &country_code, const String &mobile,
                                 const String &password, BridgeConfig &cfg) {
   LoginResult r;
   r.ok = false;
-  String passwd = md5_b64(password);
+  String passwd = md5_hex(password);
 
-  // 1) 密码预检 → token
-  String resp1;
-  String r1 = api_post("thing.m.user.password.check.token.create",
-                       {{"countryCode", country_code}, {"mobile", mobile},
-                        {"passwd", passwd}},
-                       "", resp1);
-  if (r1.length() == 0) {
-    r.msg = "预检请求失败(网络/TLS 被拒)";
+  // 1) mobile.token.get → token(免会话)
+  String post1 = String("{\"countryCode\":\"") + COUNTRY + "\",\"mobile\":\"" + mobile + "\"}";
+  String resp1, reqid1;
+  String raw1 = api_post("smartlife.m.user.mobile.token.get", "1.0", post1, resp1, reqid1);
+  if (raw1.length() == 0) {
+    r.msg = "token 请求失败(网络/TLS 被拒)";
     return r;
   }
+  String inner1 = decrypt_response(reqid1, raw1);
   JsonDocument d1;
-  if (deserializeJson(d1, r1) != DeserializationError::Ok) {
-    r.msg = "预检响应解析失败: " + r1.substring(0, 120);
+  const char *parse_src1 = inner1.length() ? inner1.c_str() : raw1.c_str();
+  if (deserializeJson(d1, parse_src1) != DeserializationError::Ok) {
+    r.msg = "token 响应解析失败: " + raw1.substring(0, 120);
     return r;
   }
-  String token = d1["data"]["token"] | "";
-  Serial.printf("[zs] 预检: success=%d err=%s token=%s\n",
-                (int)(d1["success"] | 0),
-                (const char *)(d1["errorMsg"] | ""), token.c_str());
-  Serial.printf("[zs] 预检原始响应(%d B): %s\n", resp1.length(), resp1.c_str());
-    bool ok1 = (d1["success"] | false) || ((d1["code"] | 0) == 200);
+  bool ok1 = (d1["success"] | false) || ((int)(d1["code"] | 0) == 200);
   if (!ok1) {
-    r.msg = "预检被拒: " + err_msg(d1, resp1);
+    r.msg = "token 获取被拒: " + err_msg(d1);
+    return r;
+  }
+  String token = d1["result"]["token"] | "";
+  Serial.printf("[zs] token: %s\n", token.c_str());
+  if (!token.length()) {
+    r.msg = "token 为空";
     return r;
   }
 
-  // 2) 登录
-  String resp2;
-  String r2 = api_post("thing.m.user.mobile.passwd.login",
-                       {{"countryCode", country_code}, {"mobile", mobile},
-                        {"passwd", passwd},
-                        {"options", "{\"group\":1}"},
-                        {"token", token},
-                        {"ifencrypt", "1"}},
-                       "", resp2);
-  if (r2.length() == 0) {
+  // 2) mobile.passwd.login(v=3.0, ifencrypt=0, passwd=md5hex)
+  JsonDocument pj;
+  pj["countryCode"] = COUNTRY;
+  pj["ifencrypt"] = 0;
+  pj["mobile"] = mobile;
+  pj["options"] = "{\"group\": 1}";
+  pj["passwd"] = passwd;
+  pj["token"] = token;
+  String post2;
+  serializeJson(pj, post2);
+  String resp2, reqid2;
+  String raw2 = api_post("smartlife.m.user.mobile.passwd.login", "3.0", post2, resp2, reqid2);
+  if (raw2.length() == 0) {
     r.msg = "登录请求失败(网络/TLS 被拒)";
     return r;
   }
+  String inner2 = decrypt_response(reqid2, raw2);
   JsonDocument d2;
-  if (deserializeJson(d2, r2) != DeserializationError::Ok) {
+  const char *parse_src2 = inner2.length() ? inner2.c_str() : raw2.c_str();
+  if (deserializeJson(d2, parse_src2) != DeserializationError::Ok) {
     r.msg = "登录响应解析失败";
     return r;
   }
-    bool ok2 = (d2["success"] | false) || ((d2["code"] | 0) == 200);
+  bool ok2 = (d2["success"] | false) || ((int)(d2["code"] | 0) == 200);
   if (!ok2) {
-    r.msg = "登录被拒: " + err_msg(d2, resp2);
+    r.msg = "登录被拒: " + err_msg(d2);
     return r;
   }
-  JsonObject user = d2["data"].as<JsonObject>();
+  JsonObject user = d2["result"].as<JsonObject>();
   r.sid = user["sid"] | "";
   r.accessToken = user["accessToken"] | "";
   r.ecode = user["ecode"] | "";
   r.ownerId = user["uid"] | "";
   if (!r.ownerId.length()) r.ownerId = user["username"] | "";
 
-  // 3) MQTT 凭据派生(还原算法:纯标准 MD5)
+  // 3) MQTT 凭据派生(离线算法,已实测验证)
   String k183 = key183();
   String h1 = md5_hex(k183);
   String data2 = h1.substring(0, 32) + r.ecode;
   String h2 = md5_hex(data2);
   r.mqtt_pass = h2.substring(8, 24);
-  // 用户名 mb 段 = 登录响应的 sid(实测 sid 即 MQTT 用户名的 ay 段)
   r.mqtt_user = "p" + r.ownerId + "_v1_" + APP_KEY + "_" + CH_KEY + "_mb_" + r.sid;
 
   // 4) 填充配置并保存
   strlcpy(cfg.tuya_user, r.mqtt_user.c_str(), sizeof(cfg.tuya_user));
   strlcpy(cfg.tuya_pass, r.mqtt_pass.c_str(), sizeof(cfg.tuya_pass));
-  // clientId 格式必须与 App 一致:PKG_mb_<44位设备ID>_<32位随机>_DEFAULT(否则 broker rc=2 拒绝)
   const char *DEV_ID = "5c0e6b4752ae6f2e162bde4ed40665b4242acfa5e785";
   String cid = String(PKG) + "_mb_" + DEV_ID + "_" + String((uint32_t)esp_random(), HEX) +
                String((uint32_t)esp_random(), HEX) + String((uint32_t)esp_random(), HEX) +
