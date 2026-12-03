@@ -108,25 +108,48 @@ static String gcm_encrypt_b64(const String &key16, const String &plain) {
     free(out);
     return "";
   }
-  unsigned char b64[1024];
+  // b64 输出 = 4*ceil(out_len/3)+1,堆分配(loop 栈余量紧张)
+  size_t b64_cap = 4 * ((out_len + 2) / 3) + 1;
+  unsigned char *b64 = (unsigned char *)malloc(b64_cap);
+  if (!b64) {
+    free(out);
+    return "";
+  }
   size_t b64_len = 0;
-  r = mbedtls_base64_encode(b64, sizeof(b64), &b64_len, out, out_len);
+  r = mbedtls_base64_encode(b64, b64_cap, &b64_len, out, out_len);
   free(out);
-  if (r != 0) return "";
-  return String((const char *)b64);
+  if (r != 0) {
+    free(b64);
+    return "";
+  }
+  String s((const char *)b64);
+  free(b64);
+  return s;
 }
 
 // base64(nonce+ct+tag) → 明文 JSON 串;失败返回空
 static String gcm_decrypt_b64(const String &key16, const String &b64) {
-  unsigned char raw[4096];
+  // 解码缓冲堆分配(登录响应 ~2KB,栈上 4KB 会压爆 loop 任务)
+  size_t raw_cap = b64.length() * 3 / 4 + 16;
+  unsigned char *raw = (unsigned char *)malloc(raw_cap);
+  if (!raw) return "";
   size_t raw_len = 0;
-  if (mbedtls_base64_decode(raw, sizeof(raw), &raw_len,
-                            (const unsigned char *)b64.c_str(), b64.length()) != 0)
+  int dr = mbedtls_base64_decode(raw, raw_cap, &raw_len,
+                                 (const unsigned char *)b64.c_str(), b64.length());
+  if (dr != 0) {
+    free(raw);
     return "";
-  if (raw_len < 28) return "";
+  }
+  if (raw_len < 28) {
+    free(raw);
+    return "";
+  }
   size_t ct_len = raw_len - 28;
   uint8_t *pt = (uint8_t *)malloc(ct_len + 1);
-  if (!pt) return "";
+  if (!pt) {
+    free(raw);
+    return "";
+  }
   mbedtls_gcm_context ctx;
   mbedtls_gcm_init(&ctx);
   int r = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES,
@@ -143,6 +166,7 @@ static String gcm_decrypt_b64(const String &key16, const String &b64) {
   }
   mbedtls_gcm_free(&ctx);
   free(pt);
+  free(raw);
   return out;
 }
 
@@ -329,16 +353,19 @@ LoginResult login_and_configure(const String &country_code, const String &mobile
   r.sid = user["sid"] | "";
   r.accessToken = user["accessToken"] | "";
   r.ecode = user["ecode"] | "";
+  r.partner = user["partnerIdentity"] | "";
   r.ownerId = user["uid"] | "";
-  if (!r.ownerId.length()) r.ownerId = user["username"] | "";
+  if (!r.partner.length()) r.partner = "p" + r.ownerId;  // 兜底(正常响应必有 partnerIdentity)
 
-  // 3) MQTT 凭据派生(离线算法,已实测验证)
-  String k183 = key183();
-  String h1 = md5_hex(k183);
-  String data2 = h1.substring(0, 32) + r.ecode;
-  String h2 = md5_hex(data2);
-  r.mqtt_pass = h2.substring(8, 24);
-  r.mqtt_user = "p" + r.ownerId + "_v1_" + APP_KEY + "_" + CH_KEY + "_mb_" + r.sid;
+  // 3) MQTT 凭据派生(SdkMqttCertificationInfo.java 实锤 + CONNECT 抓包逐字节验证)
+  //    密码   = md5hex( md5hex(KEY183) + ecode )[8:24]
+  //    用户名 = partner_v1_APP_KEY_CH_KEY_mb_  +  sid  +  md5hex(md5hex(APP_KEY)+ecode)[-16:]
+  String h183 = md5_hex(key183());
+  String h_pass = md5_hex(h183 + r.ecode);
+  r.mqtt_pass = h_pass.substring(8, 24);
+  String h_app = md5_hex(md5_hex(APP_KEY) + r.ecode);
+  r.mqtt_user = r.partner + "_v1_" + APP_KEY + "_" + CH_KEY + "_mb_" + r.sid +
+                h_app.substring(16);
 
   // 4) 填充配置并保存
   strlcpy(cfg.tuya_user, r.mqtt_user.c_str(), sizeof(cfg.tuya_user));

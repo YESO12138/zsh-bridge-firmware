@@ -3,20 +3,23 @@
 #include "config.h"
 
 // ============================================================
-// 智好生活云端登录链(native 算法还原版,2026-12-01)
-// 签名   = HMAC-SHA256(KEY183, 排序白名单"k=v||k=v")
-// 登录   = password.check.token.create → mobile.passwd.login
-// MQTT密码 = MD5( MD5(KEY183).hex[:32] + ecode ).hex[8:24]
+// 智好生活云端登录链(6.0.0 完整加密协议,2026-12-03 全链实测通过)
+// 签名   = HMAC-SHA256(KEY183, 排序白名单"k=v||k=v"; postData→swap32(md5hex))
+// 登录   = mobile.token.get(v1) → mobile.passwd.login(v3, ifencrypt=0, passwd=md5hex)
+// MQTT用户名 = partnerIdentity_v1_APP_KEY_CH_KEY_mb_{sid}{md5(md5hex(APP_KEY)+ecode)[-16:]}
+// MQTT密码   = MD5( MD5(KEY183).hex + ecode ).hex[8:24]
+// (SdkMqttCertificationInfo.java dqqbdqb 实锤 + CONNECT 抓包逐字节验证)
 // ============================================================
 namespace zslogin {
 
 struct LoginResult {
   bool ok;
   String msg;              // 人读结果(含错误)
-  String sid;              // 会话 id(后续 API 用)
-  String accessToken;      // ay 令牌(MQTT 用户名段)
-  String ecode;            // MQTT 密码派生输入
-  String ownerId;          // p{ownerId} 前缀
+  String sid;              // 会话 id(MQTT 用户名 mb 段)
+  String accessToken;      // 登录响应令牌(当前响应无此字段,留空)
+  String ecode;            // MQTT 凭据派生输入
+  String partner;          // partnerIdentity(p+数字,MQTT 用户名前缀)
+  String ownerId;          // uid(ay 串,备用)
   String mqtt_user;        // 组装好的 MQTT 用户名
   String mqtt_pass;        // 组装好的 MQTT 密码
 };
