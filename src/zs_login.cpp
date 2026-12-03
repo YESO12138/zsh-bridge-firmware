@@ -8,6 +8,7 @@
 #include <mbedtls/base64.h>
 #include <esp_random.h>
 #include <algorithm>
+#include <Preferences.h>
 #include "config_store.h"
 
 // ============================================================
@@ -378,6 +379,12 @@ LoginResult login_and_configure(const String &country_code, const String &mobile
   strlcpy(cfg.zs_mobile, mobile.c_str(), sizeof(cfg.zs_mobile));
   strlcpy(cfg.zs_pass, password.c_str(), sizeof(cfg.zs_pass));
   config_save(cfg);
+  // 会话寿命观测:记录登录成功时间戳,CONNACK rc=5 时打印距此时长即可测出过期周期
+  Preferences ts;
+  ts.begin("zshbridge", false);
+  ts.putULong("zs_login_ts", (uint32_t)time(nullptr));
+  ts.end();
+  Serial.printf("[zs] 登录成功,时间戳 %ld 已存档(会话寿命观测)\n", (long)time(nullptr));
 
   r.ok = true;
   r.msg = "登录成功,涂鸦凭据已自动配置";

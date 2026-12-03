@@ -125,6 +125,21 @@ static void on_message(char *topic, byte *payload, unsigned int length) {
 
 static uint8_t fail_streak = 0;  // 连续失败次数(指数退避)
 
+// 距上次智好生活登录的时长(会话寿命观测;zs_login_ts 由 zs_login 写入)
+static String zs_login_age() {
+  Preferences p;
+  p.begin("zshbridge", true);
+  uint32_t ts = p.getULong("zs_login_ts", 0);
+  p.end();
+  if (!ts) return "(无登录记录)";
+  uint32_t now = (uint32_t)time(nullptr);
+  if (now < 1700000000) return "(时钟未同步)";
+  uint32_t dt = now > ts ? now - ts : 0;
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%ud%uh%um", dt / 86400, (dt % 86400) / 3600, (dt % 3600) / 60);
+  return String(buf);
+}
+
 void reconnect() {
   // ⚠️ 无 STA 网络(AP 配网模式/掉线)时直接跳过:TLS 连接尝试会阻塞 loop
   // 数秒到十几秒,web 服务器 starvation → 配置页打不开
@@ -182,10 +197,16 @@ void reconnect() {
     client.setCallback(on_message);
     client.subscribe(in_topic.c_str(), 1);
     client.subscribe((String("smart/mb/out/") + gw_dev).c_str(), 1);  // 旁听云端命令(学习设备原生 dps 格式)
-    Serial.println("[tuya] connected");
+    Serial.printf("[tuya] connected (距登录 %s)\n", zs_login_age().c_str());
   } else {
     fail_streak++;
-    Serial.printf("[tuya] connect fail state=%d streak=%d\n", client.state(), fail_streak);
+    if (client.state() == 5) {
+      // MQTT_CONNECT_BAD_CREDENTIALS:凭据被拒 → 涂鸦会话大概率已过期(寿命观测点)
+      Serial.printf("[tuya] 认证被拒(rc=5): 距上次登录 %s —— 涂鸦会话可能已过期, streak=%d\n",
+                    zs_login_age().c_str(), fail_streak);
+    } else {
+      Serial.printf("[tuya] connect fail state=%d streak=%d\n", client.state(), fail_streak);
+    }
   }
 }
 
