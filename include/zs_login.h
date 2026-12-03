@@ -28,6 +28,12 @@ struct LoginResult {
 LoginResult login_and_configure(const String &country_code, const String &mobile,
                                 const String &password, BridgeConfig &cfg);
 
+// 通用加密 API 调用(登录后可用):签名/加密/解密全内部处理
+// with_sid=true 带会话(sid 参数 + ecode 密钥解响应);失败返回空串,err 带原因
+// 成功返回内层信封 JSON({"success":true,"result":...})
+String api_call(const String &a_method, const String &v, const String &post_json,
+                bool with_sid, String &err);
+
 // 单独测试签名(自检)
 String sign_params(const std::vector<std::pair<String, String>> &params);
 

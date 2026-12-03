@@ -14,6 +14,7 @@
 #include "bemfa_api.h"
 #include "webui.h"
 #include "zs_login.h"
+#include "zs_scene.h"
 
 // 全局网关实例(main 持有,指针传给桥)
 static GatewaySide gw("", "", "");
@@ -222,6 +223,7 @@ static void handle_root() {
     "<div class=step id=s5><div class='num todo' id=c5>5</div><div><a href=/setup/verify>验证</a><div class=det id=d5>…</div></div></div>"
     "<p>—— 常用工具 ——</p><div class=nav>"
     "<a href=/topics>主题绑定</a><a href=/btopic>巴法云主题云管理</a><a href=/scan>灯光扫描绑定</a>"
+    "<a href=/scenes>智好生活场景</a>"
     "<a href=/devices>设备对照表</a><a href=/advanced>高级配置</a></div>"
     "<script>function up(){fetch('/api/status').then(r=>r.json()).then(s=>{"
     "const st={1:{ok:s.wifi,open:true,txt:s.wifi?('IP '+s.ip):'热点 192.168.4.1'},"
@@ -418,6 +420,7 @@ static void handle_setup_verify() {
            " | 涂鸦 " + (tuya::connected ? String("✅") : String("❌")) + "</p>"
            "<p><b>灯光全链路验证</b>:到 <a href=/scan>灯光扫描绑定</a> 页 → 开始采集 → 按墙面板按键 → "
            "绑定主题到回路 → 发送验证(真语音链路)。</p>"
+           "<p><b>场景验证</b>:到 <a href=/scenes>智好生活场景</a> 页 → 直接「执行」测试整组动作,或绑定主题后语音触发。</p>"
            "<p><b>语音验证</b>:巴法云主题建好后,直接对小爱说话(主题必须在 MQTT 设备云,见 <a href=/btopic>巴法云主题管理</a>)。</p>"
            "<p><b>自动化/状态</b>:<a href=/topics>主题绑定列表</a> | <a href=/devices>设备对照表</a></p>";
   web.send(200, "text/html", webui_shell("第5步 验证", html));
@@ -787,6 +790,59 @@ void setup() {
     }
     web.send(200, "text/html", webui_shell("主题迁移", String("迁移完成:成功 ") + ok + " 个,失败 " + fail +
              " 个。<a href=/btopic>返回查看</a>"));
+  });
+
+  // ===== 智好生活场景(获取/执行/语音绑定)=====
+  web.on("/scenes", HTTP_GET, []() {
+    String html = page_head("智好生活场景(App 里配置的一键场景)");
+    std::vector<zsscene::SceneInfo> list;
+    String err;
+    if (zsscene::fetch(list, err)) {
+      html += String("<p>共 ") + list.size() + " 个场景。执行=App 内同款整组动作;"
+               "绑主题后小爱说\"打开<主题名>\"即执行。</p>";
+      for (auto &s : list) {
+        html += String("<div class=card><b>") + s.name + "</b>" + (s.enabled ? "" : " (已禁用)") +
+                " <form style=display:inline method=POST action=/scenes/run>" +
+                "<input type=hidden name=rid value='" + s.rule_id + "'>" +
+                "<input type=hidden name=name value='" + s.name + "'>" +
+                "<input type=submit value='▶ 执行'></form> "
+                "<form style=display:inline method=POST action=/scenes/bind>" +
+                "<input type=hidden name=rid value='" + s.rule_id + "'>" +
+                "<input type=hidden name=name value='" + s.name + "'>" +
+                "绑主题: <input name=topic placeholder=主题名 size=14>" +
+                "<label><input type=checkbox name=cloud value=1 checked>建到巴法云</label>" +
+                "<input type=submit value=绑定></form></div>";
+      }
+    } else {
+      html += String("<p>拉取失败: ") + err +
+              "</p><p class=small>需要先完成第3步登录;若提示无会话或过期,重新登录即可。</p>";
+    }
+    html += "<p><a href=/setup/verify>返回验证</a> | <a href=/>向导总览</a></p>";
+    web.send(200, "text/html", webui_shell("智好生活场景", html));
+  });
+  web.on("/scenes/run", HTTP_POST, []() {
+    String rid = web.arg("rid"), name = web.arg("name");
+    String err;
+    bool ok = zsscene::run(rid, err);
+    Serial.printf("[scene] web 执行 %s(%s): %s\n", name.c_str(), rid.c_str(), ok ? "OK" : err.c_str());
+    web.send(200, "text/html", webui_shell("场景执行",
+             String(ok ? "✓ 已执行「" : "✗ 执行失败「") + name + "」" + (ok ? ",观察灯光/窗帘动作。" : " " + err) +
+             "。<a href=/scenes>返回</a>"));
+  });
+  web.on("/scenes/bind", HTTP_POST, []() {
+    String rid = web.arg("rid"), name = web.arg("name"), topic = web.arg("topic");
+    if (!topic.length()) {
+      web.send(200, "text/html", webui_shell("场景绑定", "主题名不能为空。<a href=/scenes>返回</a>"));
+      return;
+    }
+    bemfa::add_topic(topic.c_str(), rid.c_str(), "scene", "1");
+    String msg = "✓ 本地绑定已生效(小爱说\"打开" + topic + "\"即执行「" + name + "」)";
+    if (web.hasArg("cloud") && web.arg("cloud") == "1") {
+      bool ok = bemfa_api::create_topic(cfg.bemfa_uid, topic.c_str(), 3, name.c_str());
+      msg += String(ok ? ";✓ 云端主题已创建" : ";✗ 云端创建失败(看串口)");
+    }
+    msg += "。<a href=/scenes>返回</a>";
+    web.send(200, "text/html", webui_shell("场景绑定", msg));
   });
 
   // ===== 灯光扫描(墙面板回路发现)+ 主题绑定 + 控制验证 =====

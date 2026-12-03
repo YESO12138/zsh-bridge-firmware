@@ -214,9 +214,12 @@ String sign_params(const std::vector<std::pair<String, String>> &params) {
   return hmac_sha256_hex(key183(), msg);
 }
 
-// 发一个 api.json 请求;post_json 非空时加密为 postData;返回原始响应
+// 发一个 api.json 请求;post_json 非空时加密为 postData;sid 非空时带会话参数
+// ⚠️ 有会话的请求 postData/响应用 KEY183_ecode 密钥,无会话用裸 KEY183(抓包实测)
 static String api_post(const String &a_method, const String &v,
-                       const String &post_json, String &resp_raw, String &reqid_out) {
+                       const String &post_json, const String &sid,
+                       const String &ecode,
+                       String &resp_raw, String &reqid_out) {
   String reqid = String((uint32_t)esp_random(), HEX) + "-" +
                  String((uint32_t)esp_random(), HEX) + "-" +
                  String((uint32_t)esp_random(), HEX) + "-" +
@@ -232,8 +235,9 @@ static String api_post(const String &a_method, const String &v,
       {"timeZoneId", "Asia/Shanghai"}, {"bizBaseVersion", "6.0.0"},
       {"deviceCoreVersion", "6.2.0"}, {"time", String((uint32_t)time(nullptr))}};
   reqid_out = reqid;
+  if (sid.length()) params.push_back({"sid", sid});
   if (post_json.length()) {
-    String enc = gcm_encrypt_b64(enc_key(reqid, ""), post_json);
+    String enc = gcm_encrypt_b64(enc_key(reqid, sid.length() ? ecode : String("")), post_json);
     if (!enc.length()) {
       Serial.println("[zs] postData 加密失败");
       return "";
@@ -264,12 +268,14 @@ static String api_post(const String &a_method, const String &v,
 }
 
 // 外层 {"t","sign","result"} → GCM 解密 → 内层信封 JSON;失败返回空
-static String decrypt_response(const String &request_id, const String &raw) {
+// 有会话的请求响应用 KEY183_ecode 密钥(抓包实测),无会话用裸 KEY183
+static String decrypt_response(const String &request_id, const String &raw,
+                               const String &ecode) {
   JsonDocument doc;
   if (deserializeJson(doc, raw) != DeserializationError::Ok) return "";
   const char *result = doc["result"] | "";
   if (!result[0]) return "";  // 明文响应(无 result)由调用方直接解析
-  return gcm_decrypt_b64(enc_key(request_id, ""), String(result));
+  return gcm_decrypt_b64(enc_key(request_id, ecode), String(result));
 }
 
 // 兼容内层信封 {errorMsg,errorCode} 与 {code,msg}
@@ -298,12 +304,12 @@ LoginResult login_and_configure(const String &country_code, const String &mobile
   // 1) mobile.token.get → token(免会话)
   String post1 = String("{\"countryCode\":\"") + COUNTRY + "\",\"mobile\":\"" + mobile + "\"}";
   String resp1, reqid1;
-  String raw1 = api_post("smartlife.m.user.mobile.token.get", "1.0", post1, resp1, reqid1);
+  String raw1 = api_post("smartlife.m.user.mobile.token.get", "1.0", post1, "", "", resp1, reqid1);
   if (raw1.length() == 0) {
     r.msg = "token 请求失败(网络/TLS 被拒)";
     return r;
   }
-  String inner1 = decrypt_response(reqid1, raw1);
+  String inner1 = decrypt_response(reqid1, raw1, "");
   JsonDocument d1;
   const char *parse_src1 = inner1.length() ? inner1.c_str() : raw1.c_str();
   if (deserializeJson(d1, parse_src1) != DeserializationError::Ok) {
@@ -333,12 +339,12 @@ LoginResult login_and_configure(const String &country_code, const String &mobile
   String post2;
   serializeJson(pj, post2);
   String resp2, reqid2;
-  String raw2 = api_post("smartlife.m.user.mobile.passwd.login", "3.0", post2, resp2, reqid2);
+  String raw2 = api_post("smartlife.m.user.mobile.passwd.login", "3.0", post2, "", "", resp2, reqid2);
   if (raw2.length() == 0) {
     r.msg = "登录请求失败(网络/TLS 被拒)";
     return r;
   }
-  String inner2 = decrypt_response(reqid2, raw2);
+  String inner2 = decrypt_response(reqid2, raw2, "");
   JsonDocument d2;
   const char *parse_src2 = inner2.length() ? inner2.c_str() : raw2.c_str();
   if (deserializeJson(d2, parse_src2) != DeserializationError::Ok) {
@@ -383,12 +389,52 @@ LoginResult login_and_configure(const String &country_code, const String &mobile
   Preferences ts;
   ts.begin("zshbridge", false);
   ts.putULong("zs_login_ts", (uint32_t)time(nullptr));
+  ts.putString("zs_sid", r.sid);     // 会话存档:场景/家庭等带会话 API 复用
+  ts.putString("zs_ecode", r.ecode);
+  ts.remove("zs_gid");               // 换会话后家庭列表可能变化,强制重拉
   ts.end();
   Serial.printf("[zs] 登录成功,时间戳 %ld 已存档(会话寿命观测)\n", (long)time(nullptr));
 
   r.ok = true;
   r.msg = "登录成功,涂鸦凭据已自动配置";
   return r;
+}
+
+// 通用加密 API 调用:带会话时 sid 进参数、postData/响应用 ecode 密钥
+String api_call(const String &a_method, const String &v, const String &post_json,
+                bool with_sid, String &err) {
+  String sid, ecode;
+  {
+    Preferences p;
+    p.begin("zshbridge", true);
+    sid = p.getString("zs_sid", "");
+    ecode = p.getString("zs_ecode", "");
+    p.end();
+  }
+  if (with_sid && !sid.length()) {
+    err = "无会话,请先在第3步登录智好生活";
+    return "";
+  }
+  String raw, reqid;
+  String r = api_post(a_method, v, post_json, with_sid ? sid : "",
+                      with_sid ? ecode : String(""), raw, reqid);
+  if (!r.length()) {
+    err = "网络请求失败(超时/TLS)";
+    return "";
+  }
+  String inner = decrypt_response(reqid, r, with_sid ? ecode : String(""));
+  const char *src = inner.length() ? inner.c_str() : r.c_str();
+  JsonDocument d;
+  if (deserializeJson(d, src) != DeserializationError::Ok) {
+    err = "响应解析失败: " + r.substring(0, 100);
+    return "";
+  }
+  bool ok = (d["success"] | false) || ((int)(d["code"] | 0) == 200);
+  if (!ok) {
+    err = err_msg(d);
+    return "";
+  }
+  return String(src);
 }
 
 }  // namespace zslogin

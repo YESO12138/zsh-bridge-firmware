@@ -2,6 +2,7 @@
 #include <WiFi.h>
 #include <WiFiClient.h>
 #include <Preferences.h>
+#include "zs_scene.h"
 
 // ============================================================
 // bemfa MQTT(米家/小爱入口,主题表驱动)
@@ -58,6 +59,13 @@ static void route_command(const TopicEntry &t, const char *raw) {
     // 窗帘 = 独立电机,dp1 枚举控制(open/close/stop;实测抓包确认)
     const char *v = strcmp(raw, "on") == 0 ? "open" : strcmp(raw, "off") == 0 ? "close" : nullptr;
     if (v) command_cb(t.device_aid, "1", v, 1);
+  } else if (strcmp(t.kind, "scene") == 0) {
+    // 场景:device_aid 存 ruleId;"打开<场景>" → on → rule.trigger 整组执行
+    if (strcmp(raw, "on") == 0) {
+      String err;
+      if (!zsscene::run(t.device_aid, err))
+        Serial.printf("[bemfa] 场景 %s 执行失败: %s\n", t.device_aid, err.c_str());
+    }
   } else if (strcmp(t.kind, "light") == 0) {
     const char *v = strcmp(raw, "on") == 0 ? "true" : strcmp(raw, "off") == 0 ? "false" : nullptr;
     if (v) command_cb(t.device_aid, t.dp, v, 1);
@@ -176,6 +184,7 @@ void del_topic(const char *topic) {
 // 状态回写:设备 dp 状态 → 匹配主题(on/off),回显去重
 void sync_state(const char *device_aid, const char *dp, const char *value) {
   for (auto &t : topics) {
+    if (strcmp(t.kind, "scene") == 0) continue;  // 场景无状态回写
     if (strcmp(t.device_aid, device_aid) != 0) continue;
     if (strcmp(dp, t.dp) != 0) continue;  // 主题条目自带主状态 dp(空调=1 新风=39 灯=回路 dp)
     bool is_on = (strcmp(value, "true") == 0) || (strcmp(value, "false") != 0 && atoi(value) > 0);
