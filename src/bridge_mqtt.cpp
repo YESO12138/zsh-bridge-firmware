@@ -94,10 +94,11 @@ static bool build_control(const char *cid, const char *dp, const char *value,
 
 static void on_message(char *topic, byte *payload, unsigned int length) {
   // 协议 4 状态:header(12)+nonce(12)+密文(16 tag 在末尾)
+  // pt 必须 ≥ length-40:PubSubClient 缓冲 768 → 解密输出最大 727B
   if (length < 28 + 16 || length >= 1024) return;
-  uint8_t buf[1024];
+  static uint8_t buf[1024];
   memcpy(buf, payload, length);
-  uint8_t pt[512];
+  static uint8_t pt[1024];
   mbedtls_gcm_context ctx;
   mbedtls_gcm_init(&ctx);
   if (mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key, 128) != 0) { mbedtls_gcm_free(&ctx); return; }

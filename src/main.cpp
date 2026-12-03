@@ -87,7 +87,8 @@ static void route_command(const char *aid, const char *dp, const char *value, ui
   // 回显值:开关类 true/false,数值类(温度/模式/风速)保持数字
   String echo = (strcmp(value, "true") == 0 || strcmp(value, "false") == 0) ? String(value) : String(ival);
   if (strcmp(dev->type, "curtain") == 0) echo = (ival > 0) ? "true" : "false";
-  if (addr && gw.control_knx(addr, type, val)) {
+  // ⚠️ available() 门控:网关不可达时绝不走 KNX(单次最长 ~16s 阻塞),立即落涂鸦通路
+  if (addr && gw.available() && gw.control_knx(addr, type, val)) {
     Serial.printf("[exec] %s dp%s=%s via KNX %s\n", aid, dp, value, addr);
     // 立即回显状态(乐观更新,轮询会校正)
     route_state(dev->aid, dp, echo.c_str());
@@ -114,7 +115,9 @@ static void route_command(const char *aid, const char *dp, const char *value, ui
 static void route_state(const char *aid, const char *dp, const char *value) {
   const DevEntry *st_dev = find_dev(aid);
   if (st_dev && strcmp(st_dev->type, "curtain") == 0 && strcmp(dp, st_dev->state_dp) == 0) {
-    value = (atoi(value) > 0 || strcmp(value, "true") == 0) ? "true" : "false";
+    // dp2 位置数字(>0 开) / dp1 枚举(open|true 开;close|stop 关)
+    bool open = (strcmp(value, "true") == 0 || strcmp(value, "open") == 0 || atoi(value) > 0);
+    value = open ? "true" : "false";
   }
   // HA 状态:温度走 temp_state,其余走 state
   // HA 状态:温度走 temp_state,其余走 state
@@ -164,12 +167,25 @@ static void poll_build() {
   Serial.printf("[poll] 轮询模块 %d 个\n", poll_count);
 }
 
+static uint8_t gw_fail_streak = 0;
+static unsigned long gw_backoff_until = 0;  // 网关连续失败后静默期(loop 不能被 32s HTTP 阻塞饿死)
+
 static void poll_once() {
   if (poll_count == 0 || !wifi_ok) return;
+  if (millis() < gw_backoff_until) return;
   PollMod &pm = poll_mods[poll_idx];
   poll_idx = (poll_idx + 1) % poll_count;
   String resp = gw.query_knx(pm.id);
-  if (resp.length() == 0) return;
+  if (resp.length() == 0) {
+    // 2 连败 → 退避 2 分钟(网关断电/离网时保住 web/MQTT/OTA 响应性)
+    if (++gw_fail_streak >= 2) {
+      gw_fail_streak = 0;
+      gw_backoff_until = millis() + 120000UL;
+      Serial.println("[poll] 网关连续失败,轮询暂停 2 分钟");
+    }
+    return;
+  }
+  gw_fail_streak = 0;
   JsonDocument doc;
   if (deserializeJson(doc, resp) != DeserializationError::Ok) return;
   JsonObject data = doc["data"].as<JsonObject>();

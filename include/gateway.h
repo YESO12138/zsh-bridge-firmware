@@ -24,13 +24,17 @@ public:
     return resp.substring(i, j).indexOf("200") >= 0;
   }
 
+  // 网关当前可用(会话有效);命令路由用它跳过 KNX 直连,避免不可达时阻塞 loop
+  bool available() const { return logged_in_; }
+
   bool login() {
     HTTPClient http;
     http.begin(base_ + "/api.php?service=UserService&method=login");
     http.addHeader("Content-Type", "application/x-www-form-urlencoded");
     const char *hk[] = {"Set-Cookie"};
     http.collectHeaders(hk, 1);
-    http.setTimeout(8000);
+    http.setTimeout(4000);
+    http.setConnectTimeout(3000);
     int code = http.POST(String("name=") + user_ + "&pwd=" + pass_);
     String resp = http.getString();
     String sc = http.header("Set-Cookie");
@@ -56,7 +60,8 @@ public:
       http.begin(base_ + url);
       http.addHeader("Content-Type", "application/x-www-form-urlencoded");
       if (session_.length()) http.addHeader("Cookie", session_);
-      http.setTimeout(8000);
+      http.setTimeout(4000);
+      http.setConnectTimeout(3000);
       int code = http.POST(body);
       String resp = http.getString();
       http.end();

@@ -260,6 +260,14 @@ LoginResult login_and_configure(const String &country_code, const String &mobile
                                 const String &password, BridgeConfig &cfg) {
   LoginResult r;
   r.ok = false;
+  // SNTP 兜底:time 未同步时(≈1970)time 参数会掉出服务器时间窗,登录必败
+  if (time(nullptr) < 1700000000) {
+    Serial.println("[zs] 等待 SNTP 同步…");
+    for (int i = 0; i < 10 && time(nullptr) < 1700000000; i++) delay(500);
+    Serial.printf("[zs] 时间同步%s (%ld)\n",
+                  time(nullptr) < 1700000000 ? "失败,仍尝试登录" : "完成",
+                  (long)time(nullptr));
+  }
   String passwd = md5_hex(password);
 
   // 1) mobile.token.get → token(免会话)
