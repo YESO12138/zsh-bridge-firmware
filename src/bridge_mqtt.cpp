@@ -125,7 +125,11 @@ static void on_message(char *topic, byte *payload, unsigned int length) {
 
 static uint8_t fail_streak = 0;  // 连续失败次数(指数退避)
 
-// 距上次智好生活登录的时长(会话寿命观测;zs_login_ts 由 zs_login 写入)
+// ===== 会话失效自动重登 =====
+static std::function<bool()> relogin_cb;          // main 注入:用 NVS 账号密码重跑登录链
+static unsigned long last_auto_relogin = 0;
+
+void set_relogin_callback(std::function<bool()> cb) { relogin_cb = std::move(cb); }
 static String zs_login_age() {
   Preferences p;
   p.begin("zshbridge", true);
@@ -207,9 +211,16 @@ void reconnect() {
   } else {
     fail_streak++;
     if (client.state() == 5) {
-      // MQTT_CONNECT_BAD_CREDENTIALS:凭据被拒 → 涂鸦会话大概率已过期(寿命观测点)
-      Serial.printf("[tuya] 认证被拒(rc=5): 距上次登录 %s —— 涂鸦会话可能已过期, streak=%d\n",
+      // MQTT_CONNECT_BAD_CREDENTIALS:凭据被拒 → 会话被新登录踢掉或过期 → 自动重登
+      Serial.printf("[tuya] 认证被拒(rc=5): 距上次登录 %s, streak=%d —— 自动重登\n",
                     zs_login_age().c_str(), fail_streak);
+      if (relogin_cb && millis() - last_auto_relogin > 300000UL) {
+        last_auto_relogin = millis();
+        if (relogin_cb()) {
+          fail_streak = 0;
+          last_reconnect = 0;  // 立即用新凭据重连
+        }
+      }
     } else {
       Serial.printf("[tuya] connect fail state=%d streak=%d\n", client.state(), fail_streak);
     }

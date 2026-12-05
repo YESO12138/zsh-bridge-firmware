@@ -710,6 +710,24 @@ void setup() {
   // 网关 + 三路 MQTT(气候 KNX 直控;灯光/窗帘涂鸦 ctype;状态 queryKnx 轮询 + 涂鸦回执)
   gw.configure(cfg.gw_host, cfg.gw_user, cfg.gw_pass);
   gw_ok = gw.ensure_login();   // 开机自动登录结果同步到向导状态(修复"已认证却显示未认证")
+  // 会话被踢/过期(rc=5)→ 用 NVS 里的账号密码自动重登并刷新涂鸦凭据
+  tuya::set_relogin_callback([]() {
+    if (!strlen(cfg.zs_mobile) || !strlen(cfg.zs_pass)) {
+      Serial.println("[tuya] 自动重登跳过:无存储账号");
+      return false;
+    }
+    Serial.printf("[tuya] 自动重登 %s…\n", cfg.zs_mobile);
+    BridgeConfig cfg_new = cfg;
+    zslogin::LoginResult r = zslogin::login_and_configure("86", cfg.zs_mobile, cfg.zs_pass, cfg_new);
+    if (!r.ok) {
+      Serial.printf("[tuya] 自动重登失败: %s\n", r.msg.c_str());
+      return false;
+    }
+    cfg = cfg_new;
+    tuya::setup(cfg);
+    Serial.println("[tuya] 自动重登成功,凭据已刷新");
+    return true;
+  });
   tuya::setup(cfg);
   bemfa::setup(cfg);
   ha::setup(cfg);

@@ -21,6 +21,8 @@ extern PubSubClient client;
 extern bool connected;
 void setup(const BridgeConfig &cfg);
 void loop();
+// rc=5(会话被踢/过期)时调用 main 注入的重登回调;成功返回 true
+void set_relogin_callback(std::function<bool()> cb);
 bool publish_dps(const char *cid, const char *dp, const char *value, uint8_t ctype);
 bool publish_query();   // sigQry:触发网关全量状态上报(灯光扫描用)
 bool reconnect_now();   // 凭据变更后立即重连(跳过节流),返回连接结果
