@@ -48,8 +48,9 @@ public:
     return logged_in_;
   }
 
-  void ensure_login() {
+  bool ensure_login() {
     if (!logged_in_) login();
+    return logged_in_;
   }
 
   // 通用 POST 表单(自动带 Cookie;失败重登一次)
@@ -60,8 +61,8 @@ public:
       http.begin(base_ + url);
       http.addHeader("Content-Type", "application/x-www-form-urlencoded");
       if (session_.length()) http.addHeader("Cookie", session_);
-      http.setTimeout(4000);
-      http.setConnectTimeout(3000);
+      http.setTimeout(6000);   // queryKnx 7 模块较慢,读超时放宽
+      http.setConnectTimeout(3000);  // 不可达时快速失败(3s)
       int code = http.POST(body);
       String resp = http.getString();
       http.end();

@@ -251,7 +251,7 @@ static void handle_api_status() {
   doc["wifi"] = wifi_ok;
   doc["ip"] = WiFi.localIP().toString();
   doc["ap"] = ap_mode;
-  doc["gw"] = gw_ok;
+  doc["gw"] = gw_ok || gw.available();   // 手动验证过 或 当前会话有效
   doc["bemfa"] = strlen(cfg.bemfa_uid) > 0;
   doc["tuya"] = tuya::connected;
   doc["scan"] = scan_hits.size();
@@ -642,7 +642,7 @@ void setup() {
 
   // 网关 + 三路 MQTT(气候 KNX 直控;灯光/窗帘涂鸦 ctype;状态 queryKnx 轮询 + 涂鸦回执)
   gw.configure(cfg.gw_host, cfg.gw_user, cfg.gw_pass);
-  gw.ensure_login();
+  gw_ok = gw.ensure_login();   // 开机自动登录结果同步到向导状态(修复"已认证却显示未认证")
   tuya::setup(cfg);
   bemfa::setup(cfg);
   ha::setup(cfg);

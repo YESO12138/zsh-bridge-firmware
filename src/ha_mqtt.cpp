@@ -15,6 +15,7 @@ bool connected = false;
 static char host[96] = "";
 static uint16_t port = 1883;
 static unsigned long last_reconnect = 0;
+static uint8_t fail_streak = 0;  // 指数退避:broker 不可达时 15s→120s,避免阻塞 loop 饿死 web
 
 static const DevEntry *find_dev(const char *aid) {
   for (uint8_t i = 0; i < DEVICE_COUNT; i++)
@@ -77,15 +78,18 @@ static void on_message(char *topic, byte *payload, unsigned int length) {
 void reconnect() {
   if (WiFi.status() != WL_CONNECTED) return;  // AP 模式/掉线时跳过(阻塞保护)
   unsigned long now = millis();
-  if (now - last_reconnect < 5000) return;
+  unsigned long throttle = 15000UL << (fail_streak > 3 ? 3 : fail_streak);  // 15/30/60/120s
+  if (now - last_reconnect < throttle) return;
   last_reconnect = now;
   client.setServer(host, port);
   if (client.connect("ha_bridge_esp32")) {
+    fail_streak = 0;
     client.setCallback(on_message);
     on_connect(nullptr, nullptr, 0);
     publish_discovery();
   } else {
-    Serial.printf("[ha] connect fail state=%d\n", client.state());
+    fail_streak++;
+    Serial.printf("[ha] connect fail state=%d streak=%d\n", client.state(), fail_streak);
   }
 }
 
