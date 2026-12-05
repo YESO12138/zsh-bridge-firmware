@@ -63,6 +63,22 @@ bool fetch(std::vector<SceneInfo> &out, String &err) {
     si.rule_id = String((const char *)(s["id"] | ""));
     si.name = String((const char *)(s["name"] | ""));
     si.enabled = s["enabled"] | false;
+    for (JsonObject a : s["actions"].as<JsonArray>()) {
+      SceneAction act;
+      act.entity_id = String((const char *)(a["entityId"] | ""));
+      act.val = "toggle";  // 默认通配
+      JsonObject prop = a["executorProperty"];
+      for (JsonPair kv : prop) {
+        act.dp = String(kv.key().c_str());
+        if (kv.value().is<const char *>())
+          act.val = String(kv.value().as<const char *>());
+        else if (kv.value().is<bool>())
+          act.val = kv.value().as<bool>() ? "true" : "false";
+        else
+          act.val = String(kv.value().as<int>());
+      }
+      if (act.entity_id.length() && act.dp.length()) si.actions.push_back(act);
+    }
     if (si.rule_id.length() && si.name.length()) out.push_back(si);
   }
   return out.size() > 0;

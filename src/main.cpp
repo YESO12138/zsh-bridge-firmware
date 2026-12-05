@@ -53,6 +53,54 @@ static void scan_feed(const char *cid, const char *dp, const char *value) {
   Serial.printf("[scan] %s dp%s=%s (累计 %d)\n", cid, dp, value, (int)scan_hits.size());
 }
 
+// ===== 场景按钮指纹匹配:2.5s 内 ≥2 条状态变化 = 一次"爆发" =====
+struct ScanEv { unsigned long t; String cid, dp, val; };
+struct BurstHit { String scene_name, rule_id; int matched, total; String detail; };
+static std::vector<ScanEv> burst;
+static std::vector<BurstHit> burst_hits;
+static std::vector<zsscene::SceneInfo> scene_cache;   // /scan/start 时预载
+static bool scene_cache_ok = false;
+
+static void burst_close() {
+  if (burst.size() >= 2 && scene_cache_ok) {
+    int best_score = 0;
+    size_t best_idx = SIZE_MAX;
+    for (size_t i = 0; i < scene_cache.size(); i++) {
+      const auto &sc = scene_cache[i];
+      if (sc.actions.empty()) continue;
+      int score = 0;
+      for (const auto &act : sc.actions) {
+        for (const auto &ev : burst) {
+          if (ev.cid == act.entity_id && ev.dp == act.dp &&
+              (act.val == "toggle" || act.val == ev.val)) {
+            score++;
+            break;
+          }
+        }
+      }
+      if (score > best_score) { best_score = score; best_idx = i; }
+    }
+    if (best_idx != SIZE_MAX && best_score >= 2 &&
+        best_score >= (int)(scene_cache[best_idx].actions.size() * 2 / 3 + 1)) {
+      const auto &sc = scene_cache[best_idx];
+      String detail;
+      for (const auto &ev : burst)
+        detail += String(detail.length() ? "; " : "") + ev.cid.substring(0, 10) + " dp" + ev.dp + "=" + ev.val;
+      burst_hits.push_back({sc.name, sc.rule_id, best_score, (int)sc.actions.size(), detail});
+      Serial.printf("[scan] ★ 场景指纹命中「%s」(%d/%d 动作) ruleId=%s\n",
+                    sc.name.c_str(), best_score, (int)sc.actions.size(), sc.rule_id.c_str());
+    }
+  }
+  burst.clear();
+}
+
+static void scan_burst_feed(const char *cid, const char *dp, const char *value) {
+  if (!scan_active) return;
+  unsigned long now = millis();
+  if (burst.size() && now - burst.back().t > 2500) burst_close();  // 爆发窗口闭合
+  burst.push_back({now, cid, dp, value});
+}
+
 // ================= 命令路由(KNX 本地直控,毫秒级)=================
 static void route_state(const char *aid, const char *dp, const char *value);
 static void route_command(const char *aid, const char *dp, const char *value, uint8_t ctype) {
@@ -701,7 +749,7 @@ void setup() {
   // 回调接线(bemfa/HA 命令 → route_command;涂鸦状态 cid→aid → route_state)
   command_cb = route_command;
   state_cb = [](const char *cid, const char *dp, const char *value) {
-    if (scan_active) scan_feed(cid, dp, value);
+    if (scan_active) { scan_feed(cid, dp, value); scan_burst_feed(cid, dp, value); }
     const char *aid = aid_of(cid);
     if (aid) route_state(aid, dp, value);
     else bemfa::sync_state(cid, dp, value);  // cid 直绑主题的状态回显
@@ -957,9 +1005,23 @@ void setup() {
               "<input type=submit value=停止></form>";
     } else {
       html += "<p>开始采集后:① 设备会发 sigQry 拉一次全量状态 ② 你按墙面板每个键/开关每路灯,"
-              "回报会实时进表(墙面板回路 dp=灯回路地址)。</p>"
+              "回报会实时进表(墙面板回路 dp=灯回路地址)。场景键会以指纹匹配识别。</p>"
               "<form method=POST action=/scan/start>采集时长(秒): <input name=dur value=120>"
               "<input type=submit value=开始采集></form>";
+      if (burst_hits.size()) {
+        html += "<h3>★ 识别到的场景按钮(" + String(burst_hits.size()) + " 个)</h3>";
+        for (auto &b : burst_hits) {
+          html += String("<div class=card><b>") + b.scene_name + "</b> <span class=small>动作命中 " +
+                  b.matched + "/" + b.total + " · " + b.detail + "</span>"
+                  "<form style=display:inline method=POST action=/scan/bind>"
+                  "<input type=hidden name=cid value='" + b.rule_id + "'>"
+                  "<input type=hidden name=dp value=1>"
+                  "<input type=hidden name=kind value=scene>"
+                  "绑主题(小爱说\"打开<主题名>\"即执行): <input name=topic size=16>"
+                  "<label><input type=checkbox name=cloud value=1 checked>建到巴法云</label>"
+                  "<input type=submit value=绑定></form></div>";
+        }
+      }
       if (scan_hits.size()) {
         html += "<h3>上次采集结果(" + String(scan_hits.size()) + " 条)</h3><table border=1 cellpadding=4>"
                 "<tr><th>cid</th><th>dp</th><th>值</th></tr>";
@@ -989,11 +1051,19 @@ void setup() {
     int dur = web.arg("dur").toInt();
     if (dur <= 0) { scan_active = false; web.send(200, "text/html", webui_shell("灯光扫描", "已停止。<a href=/scan>返回</a>")); return; }
     scan_hits.clear();
+    burst.clear();
+    burst_hits.clear();
     scan_active = true;
     scan_deadline = millis() + (unsigned long)dur * 1000UL;
     bool q = tuya::publish_query();
+    // 预载场景指纹(面板场景按钮识别用;失败不阻塞扫描)
+    scene_cache.clear();
+    String serr;
+    scene_cache_ok = zsscene::fetch(scene_cache, serr);
+    Serial.printf("[scan] 场景指纹预载 %s (%d 个)\n", scene_cache_ok ? "OK" : serr.c_str(),
+                  (int)scene_cache.size());
     web.send(200, "text/html", webui_shell("灯光扫描", String("开始采集 ") + dur + " 秒(sigQry " + (q ? "已发" : "未发,涂鸦未连") +
-             ")。<a href=/scan>实时查看</a>"));
+             ";场景指纹 " + (scene_cache_ok ? String(scene_cache.size()) + " 个已载" : "未载:" + serr) + ")。<a href=/scan>实时查看</a>"));
   });
   web.on("/scan/bind", HTTP_POST, []() {
     String topic = web.arg("topic"), cid = web.arg("cid"), dp = web.arg("dp"), kind = web.arg("kind");
@@ -1032,9 +1102,12 @@ void loop() {
 
   // 扫描窗口到期自动停止
   if (scan_active && millis() > scan_deadline) {
+    if (burst.size()) burst_close();
     scan_active = false;
     Serial.printf("[scan] 采集结束,共 %d 条\n", (int)scan_hits.size());
   }
+  // 爆发窗口闭合(无新事件 2.5s)
+  if (scan_active && burst.size() && millis() - burst.back().t > 2500) burst_close();
 
   // 状态轮询:每 8s 查一个模块(顺序低频,避免打崩网关协议栈)
   if (millis() - last_poll > 8000) {

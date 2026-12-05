@@ -13,10 +13,18 @@
 // ============================================================
 namespace zsscene {
 
+// 场景动作指纹(面板场景按钮探测:爆发状态 vs 指纹匹配)
+struct SceneAction {
+  String entity_id;
+  String dp;
+  String val;   // "toggle" 视为通配
+};
+
 struct SceneInfo {
   String rule_id;
   String name;
   bool enabled;
+  std::vector<SceneAction> actions;
 };
 
 // 拉取场景列表(自动发现 homeId 并缓存);失败返回 false
