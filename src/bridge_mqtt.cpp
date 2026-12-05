@@ -145,9 +145,15 @@ void reconnect() {
   // 数秒到十几秒,web 服务器 starvation → 配置页打不开
   if (WiFi.status() != WL_CONNECTED) return;
   unsigned long now = millis();
-  // 指数退避:45s × 2^min(fail_streak,3),上限 300s;成功后清零
-  unsigned long throttle = 45000UL << min(fail_streak, (uint8_t)3);
-  if (throttle > 300000UL) throttle = 300000UL;
+  // 首轮(含开机/恢复在线)5s 快速重连——NVS 凭据本就有效,别让用户等 45s
+  // 失败后指数退避:45s × 2^(streak-1),上限 300s;成功后 streak 清零回到 5s 档
+  unsigned long throttle;
+  if (fail_streak == 0) {
+    throttle = 5000;
+  } else {
+    throttle = 45000UL << min((uint8_t)(fail_streak - 1), (uint8_t)3);
+    if (throttle > 300000UL) throttle = 300000UL;
+  }
   if (now - last_reconnect < throttle) return;
   last_reconnect = now;
   String in_topic = String("smart/mb/in/") + gw_dev;
@@ -276,5 +282,7 @@ void setup(const BridgeConfig &cfg) {
   key[16] = 0;
   secure.setInsecure();
   client.setBufferSize(768);
+  Serial.printf("[tuya] 凭据载入 %s (user %u 字符, pass %u 字符) —— 重刷不清 NVS,凭据持续有效\n",
+                user[0] ? "OK" : "为空", (unsigned)strlen(user), (unsigned)strlen(pass));
 }
 }  // namespace tuya
