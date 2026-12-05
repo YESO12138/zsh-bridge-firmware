@@ -25,6 +25,7 @@ struct TopicEntry {
 static std::vector<TopicEntry> topics;
 static char uid[64] = "";
 static unsigned long last_reconnect = 0;
+static bool resubscribe_pending = false;  // 离线时加的主题,连上后补订阅
 
 struct LastRaw {
   char topic[64];
@@ -108,6 +109,11 @@ void reconnect() {
 
 void loop() {
   if (!client.connected()) reconnect();
+  else if (resubscribe_pending) {
+    for (auto &te : topics) client.subscribe(te.topic, 1);
+    resubscribe_pending = false;
+    Serial.printf("[bemfa] 补订阅 %d 个主题完成\n", (int)topics.size());
+  }
   client.loop();
 }
 
@@ -157,7 +163,11 @@ void add_topic(const char *topic, const char *device_aid, const char *kind, cons
   strlcpy(t.dp, dp, sizeof(t.dp));
   topics.push_back(t);
   save_topics();
-  if (connected) client.subscribe(topic, 1);  // 立即订阅生效
+  if (connected) {
+    client.subscribe(topic, 1);  // 立即订阅生效
+  } else {
+    resubscribe_pending = true;  // 巴法云未连上(如重启窗口期),连上后补订阅
+  }
 }
 
 // 重新配置已存在主题的绑定(设备/类型/dp);成功返回 true
@@ -194,6 +204,7 @@ void del_topic(const char *topic) {
   for (auto it = topics.begin(); it != topics.end(); ++it)
     if (strcmp(it->topic, topic) == 0) { topics.erase(it); break; }
   save_topics();
+  if (connected) client.unsubscribe(topic);
 }
 
 // 状态回写:设备 dp 状态 → 匹配主题(on/off),回显去重
