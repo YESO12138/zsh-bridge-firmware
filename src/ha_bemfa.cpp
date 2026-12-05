@@ -66,7 +66,8 @@ static void route_command(const TopicEntry &t, const char *raw) {
       if (!zsscene::run(t.device_aid, err))
         Serial.printf("[bemfa] 场景 %s 执行失败: %s\n", t.device_aid, err.c_str());
     }
-  } else if (strcmp(t.kind, "light") == 0) {
+  } else if (strcmp(t.kind, "light") == 0 || strcmp(t.kind, "switch") == 0 ||
+             strcmp(t.kind, "socket") == 0) {
     const char *v = strcmp(raw, "on") == 0 ? "true" : strcmp(raw, "off") == 0 ? "false" : nullptr;
     if (v) command_cb(t.device_aid, t.dp, v, 1);
   }
@@ -157,6 +158,20 @@ void add_topic(const char *topic, const char *device_aid, const char *kind, cons
   topics.push_back(t);
   save_topics();
   if (connected) client.subscribe(topic, 1);  // 立即订阅生效
+}
+
+// 重新配置已存在主题的绑定(设备/类型/dp);成功返回 true
+bool update_topic(const char *topic, const char *device_aid, const char *kind, const char *dp) {
+  for (auto &t : topics) {
+    if (strcmp(t.topic, topic) == 0) {
+      strlcpy(t.device_aid, device_aid, sizeof(t.device_aid));
+      strlcpy(t.kind, kind, sizeof(t.kind));
+      strlcpy(t.dp, dp, sizeof(t.dp));
+      save_topics();
+      return true;
+    }
+  }
+  return false;
 }
 
 // 主题列表(web 配置页用)

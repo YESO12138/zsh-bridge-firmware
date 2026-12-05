@@ -33,6 +33,7 @@ extern bool connected;
 void setup(const BridgeConfig &cfg);
 void loop();
 void add_topic(const char *topic, const char *device_aid, const char *kind, const char *dp);
+bool update_topic(const char *topic, const char *device_aid, const char *kind, const char *dp);
 void del_topic(const char *topic);
 String topics_json();
 void sync_state(const char *device_aid, const char *dp, const char *value);

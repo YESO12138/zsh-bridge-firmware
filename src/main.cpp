@@ -245,6 +245,72 @@ static String page_head(const char *title) {
   return String("<h2>") + title + "</h2><p><a href=/>&larr; 向导总览</a></p>";
 }
 
+// 按真实语音链路给主题发一条命令(bemfa 命令同路径);scene 类型走 rule.trigger
+static bool topic_send(const String &topic, const String &value, String &detail) {
+  String tj = bemfa::topics_json();
+  JsonDocument doc;
+  if (deserializeJson(doc, tj) != DeserializationError::Ok) {
+    detail = "绑定表解析失败";
+    return false;
+  }
+  for (JsonObject o : doc.as<JsonArray>()) {
+    if (strcmp(o["topic"] | "", topic.c_str()) == 0) {
+      const char *dev = o["device"] | "";
+      const char *dp = o["dp"] | "1";
+      const char *kind = o["kind"] | "light";
+      if (strcmp(kind, "scene") == 0) {
+        String err;
+        bool ok = zsscene::run(dev, err);
+        detail = String("场景「") + (o["name"] | dev) + "」" + (ok ? "已执行" : ("失败:" + err));
+        return ok;
+      }
+      uint8_t ctype = (strcmp(kind, "ac") == 0) ? 0 : 1;
+      route_command(dev, dp, value.c_str(), ctype);
+      detail = String(dev) + " dp" + dp + " = " + value;
+      return true;
+    }
+  }
+  detail = "未找到该主题的绑定";
+  return false;
+}
+
+// 已绑主题管理表:每条主题带 验证(开/关) + 重新配置 + 删除
+static String topics_manager_html() {
+  String tj = bemfa::topics_json();
+  JsonDocument doc;
+  if (deserializeJson(doc, tj) != DeserializationError::Ok)
+    return "<p>(绑定表解析失败)</p>";
+  String html;
+  if (doc.as<JsonArray>().size() == 0)
+    return "<p>暂无绑定主题。到 <a href=/scan>灯光扫描绑定</a> 或 <a href=/scenes>智好生活场景</a> 添加。</p>";
+  for (JsonObject o : doc.as<JsonArray>()) {
+    String topic(o["topic"] | "");
+    String dev(o["device"] | "");
+    String kind(o["kind"] | "light");
+    String dp(o["dp"] | "1");
+    html += String("<div class=card><b>") + topic + "</b> <span class=small>[" + kind + " dp" + dp +
+             " → " + dev + "]</span>"
+             "<form style=display:inline method=POST action=/topics/verify>" +
+             "<input type=hidden name=topic value='" + topic + "'>" +
+             "<select name=value><option value=true>开</option><option value=false>关</option>"
+             "<option value=open>开帘</option><option value=close>关帘</option></select>" +
+             "<input type=submit value=验证></form>"
+             "<form style=display:inline method=POST action=/topics/del>" +
+             "<input type=hidden name=topic value='" + topic + "'>" +
+             "<input type=submit value=删除></form>"
+             "<form method=POST action=/topics/rebind>" +
+             "<input type=hidden name=topic value='" + topic + "'>" +
+             "设备/规则ID: <input name=device value='" + dev + "' size=30> "
+             "类型: <select name=kind>";
+    const char *kinds[] = {"light", "curtain", "ac", "scene", "switch", "socket"};
+    for (const char *k : kinds)
+      html += String("<option value=") + k + (kind == k ? " selected" : "") + ">" + k + "</option>";
+    html += String("</select> dp: <input name=dp value='" + dp + "' size=4>" +
+            "<input type=submit value=重新绑定></form></div>");
+  }
+  return html;
+}
+
 // /api/status:向导总览 5 秒轮询的数据源
 static void handle_api_status() {
   JsonDocument doc;
@@ -423,6 +489,7 @@ static void handle_setup_verify() {
            "<p><b>场景验证</b>:到 <a href=/scenes>智好生活场景</a> 页 → 直接「执行」测试整组动作,或绑定主题后语音触发。</p>"
            "<p><b>语音验证</b>:巴法云主题建好后,直接对小爱说话(主题必须在 MQTT 设备云,见 <a href=/btopic>巴法云主题管理</a>)。</p>"
            "<p><b>自动化/状态</b>:<a href=/topics>主题绑定列表</a> | <a href=/devices>设备对照表</a></p>"
+           "<h3>已绑主题(就地验证 / 重新配置)</h3>" + topics_manager_html() +
            "<div class=card><a href=/wizard/done><b>✅ 全部验证通过?完成配置,关闭管理热点</b></a>"
            "<p class=small>关闭后可用局域网 IP 或 OTA(zsh-bridge / 密码 zshota)继续访问。</p></div>";
   web.send(200, "text/html", webui_shell("第5步 验证", html));
@@ -661,37 +728,41 @@ void setup() {
   web.on("/api/status", HTTP_GET, handle_api_status);
   web.on("/save", HTTP_POST, handle_save);
   web.on("/topics", HTTP_GET, []() {
-    String html = "<html><head><meta charset=utf-8><title>主题管理</title></head><body>"
-                  "<h2>bemfa 主题管理</h2><h3>现有主题</h3><ul>";
-    String tj = bemfa::topics_json();
-    JsonDocument doc;
-    if (deserializeJson(doc, tj) == DeserializationError::Ok) {
-      for (JsonObject o : doc.as<JsonArray>()) {
-        html += "<li>" + String(o["topic"].as<const char*>()) + " → " +
-                String(o["device"].as<const char*>()) + " (" + String(o["kind"].as<const char*>()) +
-                " dp" + String(o["dp"].as<const char*>()) + ") <form style=display:inline method=POST action=/topics/del>"
-                "<input type=hidden name=topic value='" + String(o["topic"].as<const char*>()) +
-                "'><input type=submit value=删除></form></li>";
-      }
-    } else {
-      html += "<li>(解析失败)</li>";
-    }
-    html += "</ul><h3>新增主题</h3><form method=POST action=/topics/add>"
+    String html = page_head("主题绑定(验证 / 重新配置 / 删除)");
+    html += topics_manager_html();
+    html += String("<h3>新增主题</h3><form method=POST action=/topics/add>"
             "主题名: <input name=topic><br>"
             "设备 aid: <input name=device><br>"
             "类型: <select name=kind>"
-                "<option value=socket>插座(001)</option>"
-                "<option value=light>灯(002)</option>"
-                "<option value=fan>风扇(003)</option>"
-                "<option value=sensor>传感器(004)</option>"
-                "<option value=ac>空调(005)</option>"
-                "<option value=switch>开关(006)</option>"
-                "<option value=curtain>窗帘(009)</option>"
+                "<option value=light>灯</option>"
+                "<option value=curtain>窗帘</option>"
+                "<option value=ac>空调</option>"
+                "<option value=scene>场景(设备=ruleId)</option>"
+                "<option value=switch>开关</option>"
+                "<option value=socket>插座</option>"
                 "</select><br>"
             "主状态 dp: <input name=dp value=1><br>"
             "<input type=submit value=添加></form>"
-            "<p><a href=/>返回配置页</a></p>";
+            "<p><a href=/setup/verify>返回验证</a> | <a href=/>向导总览</a></p>");
     web.send(200, "text/html", webui_shell("主题绑定", html));
+  });
+  web.on("/topics/verify", HTTP_POST, []() {
+    String topic = web.arg("topic"), value = web.arg("value");
+    String detail;
+    bool ok = topic_send(topic, value, detail);
+    Serial.printf("[verify] %s = %s → %s\n", topic.c_str(), value.c_str(),
+                  ok ? detail.c_str() : "失败");
+    web.send(200, "text/html", webui_shell("主题验证",
+             String(ok ? "✓ 已发送: " : "✗ ") + detail + "(观察设备动作)。<a href=/topics>返回</a> | <a href=/setup/verify>验证页</a>"));
+  });
+  web.on("/topics/rebind", HTTP_POST, []() {
+    String topic = web.arg("topic");
+    bool ok = bemfa::update_topic(topic.c_str(), web.arg("device").c_str(),
+                                  web.arg("kind").c_str(), web.arg("dp").c_str());
+    web.send(200, "text/html", webui_shell("重新绑定",
+             String(ok ? "✓ 已更新 " : "✗ 未找到 ") + topic +
+             " → " + web.arg("device") + " (" + web.arg("kind") + " dp" + web.arg("dp") + ")" +
+             "。<a href=/topics>返回</a> | <a href=/topics/verify>去验证</a>"));
   });
   web.on("/topics/add", HTTP_POST, []() {
     if (web.hasArg("topic") && web.hasArg("device") && web.hasArg("kind"))
@@ -926,25 +997,10 @@ void setup() {
   });
   web.on("/scan/verify", HTTP_POST, []() {
     String topic = web.arg("topic"), value = web.arg("value");
-    // 从本地绑定表找到该主题的 (设备, dp, kind) → 走真实语音执行链
-    String tj = bemfa::topics_json();
-    JsonDocument doc;
-    bool sent = false;
-    if (deserializeJson(doc, tj) == DeserializationError::Ok) {
-      for (JsonObject o : doc.as<JsonArray>()) {
-        if (strcmp(o["topic"] | "", topic.c_str()) == 0) {
-          const char *dev = o["device"] | "";
-          const char *dp = o["dp"] | "1";
-          const char *kind = o["kind"] | "light";
-          uint8_t ctype = (strcmp(kind, "ac") == 0) ? 0 : 1;
-          route_command(dev, dp, value.c_str(), ctype);
-          sent = true;
-          break;
-        }
-      }
-    }
-    web.send(200, "text/html", webui_shell("验证", String(sent ? "✓ 已按真实语音链路发送 " : "✗ 未找到绑定 ") +
-             "（观察灯光动作）。<a href=/scan>返回</a>"));
+    String detail;
+    bool sent = topic_send(topic, value, detail);
+    web.send(200, "text/html", webui_shell("验证", String(sent ? "✓ 已按真实语音链路发送: " : "✗ ") + detail +
+             "(观察灯光动作)。<a href=/scan>返回</a>"));
   });
   web.begin();
 }
