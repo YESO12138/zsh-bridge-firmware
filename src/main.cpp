@@ -493,7 +493,7 @@ static void handle_setup_save() {
     if (web.hasArg("bemfa_uid")) strlcpy(cfg.bemfa_uid, web.arg("bemfa_uid").c_str(), sizeof(cfg.bemfa_uid));
     config_save(cfg);
     bemfa::setup(cfg);
-    String j = bemfa_api::all_topics(cfg.bemfa_uid, 3);
+    String j = bemfa_api::all_topics(cfg.bemfa_uid, bemfa_api::CLOUD_MQTT);
     int count = 0;
     bool ok = j.indexOf("\"code\":0") >= 0;
     if (ok) {
@@ -732,7 +732,7 @@ void setup() {
     String html = "<html><head><meta charset=utf-8><title>巴法云主题</title></head><body>"
                   "<h2>巴法云主题云管理</h2>"
                   "<h3>MQTT 设备云(type=3,小爱入口必须在这)</h3><ul>";
-    String j3 = bemfa_api::all_topics(cfg.bemfa_uid, 3);
+    String j3 = bemfa_api::all_topics(cfg.bemfa_uid, bemfa_api::CLOUD_MQTT);
     {
       JsonDocument doc;
       if (deserializeJson(doc, j3) == DeserializationError::Ok) {
@@ -744,13 +744,16 @@ void setup() {
         }
       }
     }
-    html += "</ul><h3>TCP 智能云(type=1,旧主题;小爱收不到,建议迁移)</h3><ul>";
-    String j1 = bemfa_api::all_topics(cfg.bemfa_uid, 1);
+    html += "</ul><h3>TCP 智能云(type=3,旧主题;小爱收不到,建议迁移或删除)</h3><ul>";
+    String j1 = bemfa_api::all_topics(cfg.bemfa_uid, bemfa_api::CLOUD_TCP);
     {
       JsonDocument doc;
       if (deserializeJson(doc, j1) == DeserializationError::Ok) {
         for (JsonObject o : doc["data"]["data"].as<JsonArray>()) {
-          html += "<li>" + String(o["topic"].as<const char*>()) + " (" + String(o["name"].as<const char*>()) + ")</li>";
+          html += "<li>" + String(o["topic"].as<const char*>()) + " (" + String(o["name"].as<const char*>()) +
+                  ") <form style=display:inline method=POST action=/btopic/delete_tcp>" +
+                  "<input type=hidden name=topic value='" + String(o["topic"].as<const char*>()) +
+                  "'><input type=submit value=删除></form></li>";
         }
       }
     }
@@ -767,23 +770,27 @@ void setup() {
   });
   web.on("/btopic/create", HTTP_POST, []() {
     String topic = web.arg("topic"), name = web.arg("name");
-    bool ok = bemfa_api::create_topic(cfg.bemfa_uid, topic.c_str(), 3, name.c_str());
+    bool ok = bemfa_api::create_topic(cfg.bemfa_uid, topic.c_str(), bemfa_api::CLOUD_MQTT, name.c_str());
     web.send(200, "text/html", webui_shell("巴法云主题", String(ok ? "✓ 已创建到 MQTT 设备云" : "✗ 创建失败(看串口日志)") +
              "。<a href=/btopic>返回</a>"));
   });
   web.on("/btopic/delete", HTTP_POST, []() {
-    bool ok = bemfa_api::delete_topic(cfg.bemfa_uid, web.arg("topic").c_str(), 3);
+    bool ok = bemfa_api::delete_topic(cfg.bemfa_uid, web.arg("topic").c_str(), bemfa_api::CLOUD_MQTT);
     web.send(200, "text/html", webui_shell("巴法云主题", String(ok ? "✓ 已删除" : "✗ 删除失败") + "。<a href=/btopic>返回</a>"));
   });
+  web.on("/btopic/delete_tcp", HTTP_POST, []() {
+    bool ok = bemfa_api::delete_topic(cfg.bemfa_uid, web.arg("topic").c_str(), bemfa_api::CLOUD_TCP);
+    web.send(200, "text/html", webui_shell("巴法云主题", String(ok ? "✓ TCP 云主题已删除" : "✗ 删除失败") + "。<a href=/btopic>返回</a>"));
+  });
   web.on("/btopic/migrate", HTTP_GET, []() {
-    String j1 = bemfa_api::all_topics(cfg.bemfa_uid, 1);
+    String j1 = bemfa_api::all_topics(cfg.bemfa_uid, bemfa_api::CLOUD_TCP);
     int ok = 0, fail = 0;
     JsonDocument doc;
     if (deserializeJson(doc, j1) == DeserializationError::Ok) {
       for (JsonObject o : doc["data"]["data"].as<JsonArray>()) {
         const char *t = o["topic"] | "";
         const char *n = o["name"] | "";
-        if (bemfa_api::create_topic(cfg.bemfa_uid, t, 3, n)) ok++;
+        if (bemfa_api::create_topic(cfg.bemfa_uid, t, bemfa_api::CLOUD_MQTT, n)) ok++;
         else fail++;
         delay(200);
       }
@@ -838,7 +845,7 @@ void setup() {
     bemfa::add_topic(topic.c_str(), rid.c_str(), "scene", "1");
     String msg = "✓ 本地绑定已生效(小爱说\"打开" + topic + "\"即执行「" + name + "」)";
     if (web.hasArg("cloud") && web.arg("cloud") == "1") {
-      bool ok = bemfa_api::create_topic(cfg.bemfa_uid, topic.c_str(), 3, name.c_str());
+      bool ok = bemfa_api::create_topic(cfg.bemfa_uid, topic.c_str(), bemfa_api::CLOUD_MQTT, name.c_str());
       msg += String(ok ? ";✓ 云端主题已创建" : ";✗ 云端创建失败(看串口)");
     }
     msg += "。<a href=/scenes>返回</a>";
@@ -906,7 +913,7 @@ void setup() {
     bemfa::add_topic(topic.c_str(), cid.c_str(), kind.c_str(), dp.c_str());
     String msg = "✓ 本地绑定已生效(即时订阅)";
     if (web.hasArg("cloud") && web.arg("cloud") == "1") {
-      bool ok = bemfa_api::create_topic(cfg.bemfa_uid, topic.c_str(), 3, String(cid + " dp" + dp).c_str());
+      bool ok = bemfa_api::create_topic(cfg.bemfa_uid, topic.c_str(), bemfa_api::CLOUD_MQTT, String(cid + " dp" + dp).c_str());
       msg += String(ok ? ";✓ 云端主题已创建" : ";✗ 云端创建失败(看串口)");
     }
     msg += String("。<a href=/scan/verify?topic=") + topic + ">去验证</a> | <a href=/scan>返回</a>";
