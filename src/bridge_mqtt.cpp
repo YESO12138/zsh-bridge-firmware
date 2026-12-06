@@ -113,7 +113,7 @@ static bool parse_and_route(uint8_t *pt, size_t pt_len) {
 }
 
 static void on_message(char *topic, byte *payload, unsigned int length) {
-  zlog::add("MQTT<< %s %uB", topic, length);
+  zlog::add("MQTT<< %s %uB head=%.24s", topic, length, (char *)payload);
   if (length == 0 || length >= 2048) return;
   static uint8_t buf[2048];
   memcpy(buf, payload, length);
@@ -255,6 +255,14 @@ void reconnect() {
       zlog::add("已订阅通配: smart/mb/in/+");
     else
       zlog::add("⚠️ 通配订阅被拒: smart/mb/in/+");
+    if (client.subscribe("m/ug/+", 1))
+      zlog::add("已订阅通配: m/ug/+");
+    if (client.subscribe("+/mb/+", 1))
+      zlog::add("已订阅通配: +/mb/+");
+    if (client.subscribe("#", 1))
+      zlog::add("已订阅根通配 #(全流量可见)");
+    else
+      zlog::add("⚠️ 根通配 # 被拒(ACL)");
     client.subscribe((String("smart/mb/out/") + gw_dev).c_str(), 1);  // 旁听云端命令(学习设备原生 dps 格式)
     Serial.printf("[tuya] connected (距登录 %s)\n", zs_login_age().c_str());
     zlog::add("涂鸦云已连接(距登录 %s)", zs_login_age().c_str());
