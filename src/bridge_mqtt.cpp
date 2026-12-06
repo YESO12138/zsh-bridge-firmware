@@ -293,7 +293,8 @@ void setup(const BridgeConfig &cfg) {
   key[16] = 0;
   secure.setInsecure();
   client.setBufferSize(768);
-  Serial.printf("[tuya] 凭据载入 %s (user %u 字符, pass %u 字符) —— 重刷不清 NVS,凭据持续有效\n",
-                user[0] ? "OK" : "为空", (unsigned)strlen(user), (unsigned)strlen(pass));
+  Serial.printf("[tuya] 凭据载入 %s (user %u 字符, pass %u 字符)%s\n",
+                user[0] ? "OK" : "为空", (unsigned)strlen(user), (unsigned)strlen(pass),
+                user[0] ? " —— 普通重刷不清 NVS,凭据持续有效" : " —— 全新设备/已全片擦除,请走向导配置");
 }
 }  // namespace tuya
