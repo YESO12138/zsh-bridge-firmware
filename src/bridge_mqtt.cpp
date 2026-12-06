@@ -95,25 +95,40 @@ static bool build_control(const char *cid, const char *dp, const char *value,
 static void on_message(char *topic, byte *payload, unsigned int length) {
   // 协议 4 状态:header(12)+nonce(12)+密文(16 tag 在末尾)
   // pt 必须 ≥ length-40:PubSubClient 缓冲 768 → 解密输出最大 727B
-  if (length < 28 + 16 || length >= 1024) return;
+  if (length < 28 + 16 || length >= 1024) {
+    zlog::add("mb/in 异常长度 %u", length);
+    return;
+  }
   static uint8_t buf[1024];
   memcpy(buf, payload, length);
   static uint8_t pt[1024];
   mbedtls_gcm_context ctx;
   mbedtls_gcm_init(&ctx);
-  if (mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key, 128) != 0) { mbedtls_gcm_free(&ctx); return; }
+  if (mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key, 128) != 0) {
+    mbedtls_gcm_free(&ctx);
+    zlog::add("mb/in setkey 失败(key 长度 %d)", (int)strlen((const char *)key));
+    return;
+  }
   int rr = mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_DECRYPT,
                                      length - 40, buf + 12, 12, buf, 12,
                                      buf + 24, pt, 16, buf + length - 16);
   mbedtls_gcm_free(&ctx);
-  if (rr != 0) return;
+  if (rr != 0) {
+    zlog::add("mb/in 解密失败 %uB——localKey 错误或缺失(当前 key 长度 %d)",
+              length, (int)strlen((const char *)key));
+    return;
+  }
   size_t pt_len = length - 40;
   pt[pt_len] = 0;
 
   JsonDocument doc;
-  if (deserializeJson(doc, pt, pt_len) != DeserializationError::Ok) return;
+  if (deserializeJson(doc, pt, pt_len) != DeserializationError::Ok) {
+    zlog::add("mb/in JSON 解析失败 %uB", pt_len);
+    return;
+  }
   const char *cid = doc["data"]["cid"] | "";
   JsonObject dps = doc["data"]["dps"];
+  zlog::add("mb/in 状态 cid=%.10s dp数=%d", cid, (int)dps.size());
   for (JsonPair kv : dps) {
     const char *dp = kv.key().c_str();
     char val[16];
@@ -205,7 +220,10 @@ void reconnect() {
     connected = true;
     fail_streak = 0;
     client.setCallback(on_message);
-    client.subscribe(in_topic.c_str(), 1);
+    if (!client.subscribe(in_topic.c_str(), 1))
+      zlog::add("⚠️ mb/in 订阅失败 topic=%s", in_topic.c_str());
+    else
+      zlog::add("mb/in 已订阅: %s", in_topic.c_str());
     client.subscribe((String("smart/mb/out/") + gw_dev).c_str(), 1);  // 旁听云端命令(学习设备原生 dps 格式)
     Serial.printf("[tuya] connected (距登录 %s)\n", zs_login_age().c_str());
     zlog::add("涂鸦云已连接(距登录 %s)", zs_login_age().c_str());
@@ -297,8 +315,9 @@ void setup(const BridgeConfig &cfg) {
   key[16] = 0;
   secure.setInsecure();
   client.setBufferSize(768);
-  Serial.printf("[tuya] 凭据载入 %s (user %u 字符, pass %u 字符)%s\n",
+  Serial.printf("[tuya] 凭据载入 %s (user %u 字符, pass %u 字符, localKey %u 字符)%s\n",
                 user[0] ? "OK" : "为空", (unsigned)strlen(user), (unsigned)strlen(pass),
+                (unsigned)strlen((char *)key),
                 user[0] ? " —— 普通重刷不清 NVS,凭据持续有效" : " —— 全新设备/已全片擦除,请走向导配置");
 }
 }  // namespace tuya

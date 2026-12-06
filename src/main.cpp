@@ -801,6 +801,8 @@ void setup() {
             " | 涂鸦 " + (tuya::connected ? "✅" : "❌") + " | HA " + (ha::connected ? "✅" : "❌") + "</p>";
     html += String("<p class=small>网关 devId: ") +
             (cfg.gateway_dev_id[0] ? String(cfg.gateway_dev_id) : String("⚠️ 未配置(灯光扫描/状态回报不可用)")) + "</p>";
+    html += String("<p class=small>localKey(解密密钥): ") +
+            (strlen(cfg.session_key) ? String("已配(") + strlen(cfg.session_key) + " 字符)" : String("⚠️ 缺失——mb/in 状态将全部解密失败,重新登录可补")) + "</p>";
     html += "<pre>" + zlog::dump() + "</pre>";
     html += "<meta http-equiv=refresh content=10>"
             "<p><a href=/>向导总览</a> | <a href=/scan>灯光扫描</a> | <a href=/setup/tuya>认证配置</a></p>";
