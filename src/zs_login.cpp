@@ -11,6 +11,7 @@
 #include <Preferences.h>
 #include "config_store.h"
 #include "zlog.h"
+#include "zdevtab.h"
 
 // ============================================================
 // 智好生活云端登录链(6.0.0 完整加密协议,2026-12-02 全链破解):
@@ -410,20 +411,28 @@ LoginResult login_and_configure(const String &country_code, const String &mobile
         if (devs.length()) {
           JsonDocument dd;
           if (deserializeJson(dd, devs) == DeserializationError::Ok) {
+            zdevtab::clear();
             for (JsonObject dv : dd["result"].as<JsonArray>()) {
               const char *did = dv["devId"] | "";
               const char *node = dv["communication"]["communicationNode"] | "";
+              const char *lk = dv["localKey"] | "";
+              const char *nm = dv["name"] | "?";
+              if (!did[0]) continue;
+              zdevtab::Entry e;
+              strlcpy(e.dev_id, did, sizeof(e.dev_id));
+              strlcpy(e.local_key, lk, sizeof(e.local_key));
+              strlcpy(e.name, nm, sizeof(e.name));
+              zdevtab::subs.push_back(e);
               if (did[0] && strcmp(did, node) == 0) {
                 strlcpy(cfg.gateway_dev_id, did, sizeof(cfg.gateway_dev_id));
                 // localKey(16位)= MQTT 2.3 载荷 AES-GCM 密钥,缺它状态解不开
-                strlcpy(cfg.session_key, dv["localKey"] | "", sizeof(cfg.session_key));
-                config_save(cfg);
-                Serial.printf("[zs] 网关自动发现: %s (%s) localKey=%s\n", did,
-                              (const char *)(dv["name"] | "?"), cfg.session_key);
-                zlog::add("网关自动发现 %s (%s),localKey 已存", did, (const char *)(dv["name"] | "?"));
-                break;
+                strlcpy(cfg.session_key, lk, sizeof(cfg.session_key));
+                Serial.printf("[zs] 网关自动发现: %s (%s) localKey=%s\n", did, nm, cfg.session_key);
               }
             }
+            zdevtab::save();
+            zlog::add("设备表已存 %d 台(网关 %s)", (int)zdevtab::subs.size(),
+                      cfg.gateway_dev_id[0] ? cfg.gateway_dev_id : "未发现");
           }
         } else {
           Serial.printf("[zs] 网关发现失败: %s\n", derr.c_str());

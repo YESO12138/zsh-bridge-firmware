@@ -4,6 +4,8 @@
 #include <mbedtls/gcm.h>
 #include <time.h>
 #include <Preferences.h>
+#include "zlog.h"
+#include "zdevtab.h"
 
 // ===== 回调 =====
 std::function<void(const char *aid, const char *dp, const char *value, uint8_t ctype)> command_cb;
@@ -92,49 +94,70 @@ static bool build_control(const char *cid, const char *dp, const char *value,
   return true;
 }
 
-static void on_message(char *topic, byte *payload, unsigned int length) {
-  // 协议 4 状态:header(12)+nonce(12)+密文(16 tag 在末尾)
-  // pt 必须 ≥ length-40:PubSubClient 缓冲 768 → 解密输出最大 727B
-  if (length < 28 + 16 || length >= 1024) {
-    zlog::add("mb/in 异常长度 %u", length);
-    return;
-  }
-  static uint8_t buf[1024];
-  memcpy(buf, payload, length);
-  static uint8_t pt[1024];
-  mbedtls_gcm_context ctx;
-  mbedtls_gcm_init(&ctx);
-  if (mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key, 128) != 0) {
-    mbedtls_gcm_free(&ctx);
-    zlog::add("mb/in setkey 失败(key 长度 %d)", (int)strlen((const char *)key));
-    return;
-  }
-  int rr = mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_DECRYPT,
-                                     length - 40, buf + 12, 12, buf, 12,
-                                     buf + 24, pt, 16, buf + length - 16);
-  mbedtls_gcm_free(&ctx);
-  if (rr != 0) {
-    zlog::add("mb/in 解密失败 %uB——localKey 错误或缺失(当前 key 长度 %d)",
-              length, (int)strlen((const char *)key));
-    return;
-  }
-  size_t pt_len = length - 40;
+// 解析并路由一个已解密(或明文)的状态 JSON
+static bool parse_and_route(uint8_t *pt, size_t pt_len) {
   pt[pt_len] = 0;
-
   JsonDocument doc;
-  if (deserializeJson(doc, pt, pt_len) != DeserializationError::Ok) {
-    zlog::add("mb/in JSON 解析失败 %uB", pt_len);
-    return;
-  }
+  if (deserializeJson(doc, pt, pt_len) != DeserializationError::Ok) return false;
   const char *cid = doc["data"]["cid"] | "";
+  if (!cid[0]) return false;
   JsonObject dps = doc["data"]["dps"];
-  zlog::add("mb/in 状态 cid=%.10s dp数=%d", cid, (int)dps.size());
   for (JsonPair kv : dps) {
     const char *dp = kv.key().c_str();
     char val[16];
     if (kv.value().is<bool>()) strlcpy(val, kv.value().as<bool>() ? "true" : "false", sizeof(val));
     else strlcpy(val, String(kv.value().as<int>()).c_str(), sizeof(val));
     if (state_cb) state_cb(cid, dp, val);
+  }
+  return true;
+}
+
+static void on_message(char *topic, byte *payload, unsigned int length) {
+  zlog::add("MQTT<< %s %uB", topic, length);
+  if (length == 0 || length >= 2048) return;
+  static uint8_t buf[2048];
+  memcpy(buf, payload, length);
+  buf[length] = 0;
+  // ① 明文 JSON 直通(部分设备通道不加密)
+  if (buf[0] == '{') {
+    if (!parse_and_route(buf, length))
+      zlog::add("MQTT<< 明文但非状态结构: %.60s", (char *)buf);
+    return;
+  }
+  // ② 2.3 GCM:header(12)+nonce(12)+密文(16 tag 末尾)
+  if (length < 44) {
+    zlog::add("MQTT<< 二进制长度 %u 不合 2.3 格式,头部 %.16s", length, (char *)buf);
+    return;
+  }
+  static uint8_t pt[2048];
+  mbedtls_gcm_context ctx;
+  mbedtls_gcm_init(&ctx);
+  // 密钥尝试顺序:网关 localKey → 各子设备 localKey
+  const char *used = nullptr;
+  int rr = -1;
+  size_t n_keys = zdevtab::subs.size() + 1;
+  for (size_t ki = 0; ki < n_keys && rr != 0; ki++) {
+    const char *k16;
+    if (ki == 0) k16 = (const char *)key;
+    else k16 = zdevtab::subs[ki - 1].local_key;
+    if (!k16[0]) continue;
+    if (mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, (const uint8_t *)k16, 128) != 0) continue;
+    rr = mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_DECRYPT,
+                                   length - 40, buf + 12, 12, buf, 12,
+                                   buf + 24, pt, 16, buf + length - 16);
+    if (rr == 0) used = k16;
+  }
+  mbedtls_gcm_free(&ctx);
+  if (rr != 0) {
+    zlog::add("MQTT<< %uB 解密失败(尝试 %d 把密钥,网关 key 长度 %d)",
+              length, (int)n_keys, (int)strlen((const char *)key));
+    return;
+  }
+  size_t pt_len = length - 40;
+  if (parse_and_route(pt, pt_len)) {
+    zlog::add("MQTT<< 状态 OK topic=%.24s key=%.4s…", topic, used ? used : "?");
+  } else {
+    zlog::add("MQTT<< 解密成功但非状态结构 topic=%.24s pt=%.50s", topic, (char *)pt);
   }
 }
 
@@ -224,6 +247,14 @@ void reconnect() {
       zlog::add("⚠️ mb/in 订阅失败 topic=%s", in_topic.c_str());
     else
       zlog::add("mb/in 已订阅: %s", in_topic.c_str());
+    if (client.subscribe("smart/device/in/+", 1))
+      zlog::add("已订阅通配: smart/device/in/+");
+    else
+      zlog::add("⚠️ 通配订阅被拒: smart/device/in/+");
+    if (client.subscribe("smart/mb/in/+", 1))
+      zlog::add("已订阅通配: smart/mb/in/+");
+    else
+      zlog::add("⚠️ 通配订阅被拒: smart/mb/in/+");
     client.subscribe((String("smart/mb/out/") + gw_dev).c_str(), 1);  // 旁听云端命令(学习设备原生 dps 格式)
     Serial.printf("[tuya] connected (距登录 %s)\n", zs_login_age().c_str());
     zlog::add("涂鸦云已连接(距登录 %s)", zs_login_age().c_str());
@@ -314,7 +345,9 @@ void setup(const BridgeConfig &cfg) {
   strlcpy((char *)key, cfg.session_key, 17);
   key[16] = 0;
   secure.setInsecure();
-  client.setBufferSize(768);
+  client.setBufferSize(1024);
+  zdevtab::load();
+  Serial.printf("[tuya] 子设备表 %d 台\n", (int)zdevtab::subs.size());
   Serial.printf("[tuya] 凭据载入 %s (user %u 字符, pass %u 字符, localKey %u 字符)%s\n",
                 user[0] ? "OK" : "为空", (unsigned)strlen(user), (unsigned)strlen(pass),
                 (unsigned)strlen((char *)key),
