@@ -208,10 +208,12 @@ void reconnect() {
     client.subscribe(in_topic.c_str(), 1);
     client.subscribe((String("smart/mb/out/") + gw_dev).c_str(), 1);  // 旁听云端命令(学习设备原生 dps 格式)
     Serial.printf("[tuya] connected (距登录 %s)\n", zs_login_age().c_str());
+    zlog::add("涂鸦云已连接(距登录 %s)", zs_login_age().c_str());
   } else {
     fail_streak++;
     if (client.state() == 5) {
       // MQTT_CONNECT_BAD_CREDENTIALS:凭据被拒 → 会话被新登录踢掉或过期 → 自动重登
+      zlog::add("涂鸦认证被拒(rc=5),距登录 %s,自动重登", zs_login_age().c_str());
       Serial.printf("[tuya] 认证被拒(rc=5): 距上次登录 %s, streak=%d —— 自动重登\n",
                     zs_login_age().c_str(), fail_streak);
       if (relogin_cb && millis() - last_auto_relogin > 300000UL) {
@@ -247,7 +249,9 @@ bool publish_dps(const char *cid, const char *dp, const char *value, uint8_t cty
   size_t out_len = 0;
   if (!build_control(cid, dp, value, ctype, out, &out_len)) return false;
   String out_topic = String("smart/mb/out/") + gw_dev;
-  return client.publish(out_topic.c_str(), out, out_len, false);
+  bool ok = client.publish(out_topic.c_str(), out, out_len, false);
+  if (!ok) zlog::add("涂鸦 publish 失败(gw=%s, 连接=%d)", gw_dev, (int)connected);
+  return ok;
 }
 
 // sigQry(信号/状态查询):atop proto 0005,明文 {"reqType":"sigQry"} protocol 22

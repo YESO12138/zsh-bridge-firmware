@@ -15,6 +15,7 @@
 #include "webui.h"
 #include "zs_login.h"
 #include "zs_scene.h"
+#include "zlog.h"
 
 // 全局网关实例(main 持有,指针传给桥)
 static GatewaySide gw("", "", "");
@@ -272,7 +273,8 @@ static void handle_root() {
     "<p>—— 常用工具 ——</p><div class=nav>"
     "<a href=/topics>主题绑定</a><a href=/btopic>巴法云主题云管理</a><a href=/scan>灯光扫描绑定</a>"
     "<a href=/scenes>智好生活场景</a>"
-    "<a href=/devices>设备对照表</a><a href=/advanced>高级配置</a></div>"
+    "<a href=/devices>设备对照表</a><a href=/log>运行日志</a>"
+    "<a href=/advanced>高级配置</a></div>"
     "<script>function up(){fetch('/api/status').then(r=>r.json()).then(s=>{"
     "const st={1:{ok:s.wifi,open:true,txt:s.wifi?('IP '+s.ip):'热点 192.168.4.1'},"
     "2:{ok:s.gw,open:s.wifi,txt:!s.wifi?'🔒 先完成第1步':(s.gw?'登录正常':'未验证/失败')},"
@@ -792,6 +794,18 @@ void setup() {
   web.on("/setup/zs/login", HTTP_POST, handle_zs_login);
   web.on("/advanced", HTTP_GET, handle_advanced);
   web.on("/api/status", HTTP_GET, handle_api_status);
+  web.on("/log", HTTP_GET, []() {
+    String html = page_head("运行日志(最近事件,旧→新)");
+    html += String("<p class=small>链路:WiFi ") + (wifi_ok ? "✅" : "❌") +
+            " | 网关 " + (gw_ok ? "✅" : "❌") + " | 巴法云 " + (bemfa::connected ? "✅" : "❌") +
+            " | 涂鸦 " + (tuya::connected ? "✅" : "❌") + " | HA " + (ha::connected ? "✅" : "❌") + "</p>";
+    html += String("<p class=small>网关 devId: ") +
+            (cfg.gateway_dev_id[0] ? String(cfg.gateway_dev_id) : String("⚠️ 未配置(灯光扫描/状态回报不可用)")) + "</p>";
+    html += "<pre>" + zlog::dump() + "</pre>";
+    html += "<meta http-equiv=refresh content=10>"
+            "<p><a href=/>向导总览</a> | <a href=/scan>灯光扫描</a> | <a href=/setup/tuya>认证配置</a></p>";
+    web.send(200, "text/html", webui_shell("运行日志", html));
+  });
   web.on("/save", HTTP_POST, handle_save);
   web.on("/topics", HTTP_GET, []() {
     String html = page_head("主题绑定(验证 / 重新配置 / 删除)");
@@ -1008,6 +1022,14 @@ void setup() {
               "回报会实时进表(墙面板回路 dp=灯回路地址)。场景键会以指纹匹配识别。</p>"
               "<form method=POST action=/scan/start>采集时长(秒): <input name=dur value=120>"
               "<input type=submit value=开始采集></form>";
+      if (!cfg.gateway_dev_id[0]) {
+        html += "<p><b>⚠️ 网关 devId 未配置</b>——这是扫描无数据的头号原因。"
+                "请到 <a href=/setup/tuya>认证配置</a> 重新登录一次(会自动发现网关),"
+                "或到 <a href=/advanced>高级配置</a> 手动填 gw_dev。</p>";
+      }
+      if (!tuya::connected) {
+        html += "<p><b>⚠️ 涂鸦云未连接</b>——sigQry 发不出去。检查第4步认证或看 <a href=/log>运行日志</a>。</p>";
+      }
       if (burst_hits.size()) {
         html += "<h3>★ 识别到的场景按钮(" + String(burst_hits.size()) + " 个)</h3>";
         for (auto &b : burst_hits) {
@@ -1056,6 +1078,8 @@ void setup() {
     scan_active = true;
     scan_deadline = millis() + (unsigned long)dur * 1000UL;
     bool q = tuya::publish_query();
+    zlog::add("扫描启动 %ds sigQry=%s gw=%s tuya=%s", dur, q ? "已发" : "未发",
+              cfg.gateway_dev_id[0] ? "已配" : "缺失", tuya::connected ? "连" : "断");
     // 预载场景指纹(面板场景按钮识别用;失败不阻塞扫描)
     scene_cache.clear();
     String serr;

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <Preferences.h>
 #include "config_store.h"
+#include "zlog.h"
 
 // ============================================================
 // 智好生活云端登录链(6.0.0 完整加密协议,2026-12-02 全链破解):
@@ -395,8 +396,52 @@ LoginResult login_and_configure(const String &country_code, const String &mobile
   ts.end();
   Serial.printf("[zs] 登录成功,时间戳 %ld 已存档(会话寿命观测)\n", (long)time(nullptr));
 
+  // 5) 网关自动发现:m.life.my.group.device.list 里 devId==communicationNode 的设备 = HC5
+  //    (smart/mb/in|out 主题依赖此 devId,缺失则灯光扫描/状态回报全哑)
+  {
+    String derr;
+    String loc = api_call("m.life.group.location.list", "7.0", "", true, derr);
+    if (loc.length()) {
+      JsonDocument dl;
+      if (deserializeJson(dl, loc) == DeserializationError::Ok) {
+        String gid = String(dl["result"][0]["gid"].as<int64_t>());
+        String devs = api_call("m.life.my.group.device.list", "2.2",
+                               String("{\"gid\":\"") + gid + "\"}", true, derr);
+        if (devs.length()) {
+          JsonDocument dd;
+          if (deserializeJson(dd, devs) == DeserializationError::Ok) {
+            for (JsonObject dv : dd["result"].as<JsonArray>()) {
+              const char *did = dv["devId"] | "";
+              const char *node = dv["communication"]["communicationNode"] | "";
+              if (did[0] && strcmp(did, node) == 0) {
+                strlcpy(cfg.gateway_dev_id, did, sizeof(cfg.gateway_dev_id));
+                // localKey(16位)= MQTT 2.3 载荷 AES-GCM 密钥,缺它状态解不开
+                strlcpy(cfg.session_key, dv["localKey"] | "", sizeof(cfg.session_key));
+                config_save(cfg);
+                Serial.printf("[zs] 网关自动发现: %s (%s) localKey=%s\n", did,
+                              (const char *)(dv["name"] | "?"), cfg.session_key);
+                zlog::add("网关自动发现 %s (%s),localKey 已存", did, (const char *)(dv["name"] | "?"));
+                break;
+              }
+            }
+          }
+        } else {
+          Serial.printf("[zs] 网关发现失败: %s\n", derr.c_str());
+        }
+      }
+    } else {
+      Serial.printf("[zs] 网关发现跳过(家庭列表失败): %s\n", derr.c_str());
+    }
+    if (!cfg.gateway_dev_id[0])
+      Serial.println("[zs] ⚠️ 未发现网关 devId,灯光扫描将无数据(可在高级配置手动填 gw_dev)");
+  }
+
   r.ok = true;
-  r.msg = "登录成功,涂鸦凭据已自动配置";
+  r.msg = cfg.gateway_dev_id[0]
+              ? String("登录成功,凭据已配置,网关已自动发现(") + cfg.gateway_dev_id + ")"
+              : "登录成功,凭据已配置;⚠️ 网关未发现,灯光扫描不可用(高级配置手动填 gw_dev)";
+  zlog::add("智好生活登录成功 mobile=%s 网关=%s", mobile.c_str(),
+            cfg.gateway_dev_id[0] ? cfg.gateway_dev_id : "未发现");
   return r;
 }
 

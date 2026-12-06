@@ -1,6 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include <HTTPClient.h>
+#include "zlog.h"
 
 // 网关本地 KNX 控制(controlKnx + queryKnx 轮询;PHPSESSID 会话必须带回)
 class GatewaySide {
@@ -45,6 +46,7 @@ public:
     }
     logged_in_ = (code == 200) && ok_code(resp);
     Serial.printf("[gw] login %s %s\n", logged_in_ ? "OK" : "FAIL", session_.c_str());
+    zlog::add("网关登录%s", logged_in_ ? "成功" : "失败");
     return logged_in_;
   }
 

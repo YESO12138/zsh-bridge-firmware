@@ -3,6 +3,7 @@
 #include <WiFiClient.h>
 #include <Preferences.h>
 #include "zs_scene.h"
+#include "zlog.h"
 
 // ============================================================
 // bemfa MQTT(米家/小爱入口,主题表驱动)
@@ -89,6 +90,7 @@ static void on_message(char *topic, byte *payload, unsigned int length) {
 
 static void on_connect(char *, byte *, unsigned int) {
   Serial.println("[bemfa] connected");
+  zlog::add("巴法云已连接,订阅 %d 主题", (int)topics.size());
   for (auto &te : topics) client.subscribe(te.topic, 1);
   connected = true;
 }
@@ -113,6 +115,7 @@ void loop() {
     for (auto &te : topics) client.subscribe(te.topic, 1);
     resubscribe_pending = false;
     Serial.printf("[bemfa] 补订阅 %d 个主题完成\n", (int)topics.size());
+    zlog::add("巴法云补订阅 %d 主题", (int)topics.size());
   }
   client.loop();
 }
